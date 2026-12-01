@@ -494,16 +494,21 @@ void OwnBCs::parDensMomSheath(Field3D &momDensPar, const Field3D &uIPar,
  * \param[out] f The field after the ghost point has been set
  *
  * ## Explanation of the procedure:
- * By 4th order extrapolation \$f f(0)=a \$f, solving it for the first inner
- * point, substituting it into the 2nd order approximation of the derivative
- * and solve it for the ghost point, we find that
+ * The ghost point is half a cell below the boundary, and the first three
+ * inner points are at \f$h/2\f$, \f$3h/2\f$ and \f$5h/2\f$ above it. The
+ * polynomial of fourth degree through \f$f(0)=a\f$,
+ * \f$\partial_y f\big|_0=b\f$ and the three inner points gives the ghost
+ * point (\f$h\f$ is the grid spacing in the unit of \f$b\f$)
  *
  * \f{eqnarray}{
- * f_{g} = \frac{4 a}{5} - \frac{3 b}{4} h + \frac{f_{1}}{4} - \frac{f_{2}}{20}
+ * f_{g} = 3 f_{1} - \frac{f_{2}}{3} + \frac{f_{3}}{25} - \frac{128 a}{75}
+ *         - \frac{8 b h}{5}
  * \f}
  *
+ * Every term has the unit of \f$f\f$ and no spacing makes a denominator
+ * vanish. The stencil is exact for polynomials up to the fourth degree.
+ *
  * \sa extrapolateYUp
- * \warning This stencil is only 1st order accurate
  */
 void OwnBCs::cauchyYDown(Field3D &f, const BoutReal &t,
                          bool const &yUpExtrapolate) {
@@ -529,14 +534,10 @@ void OwnBCs::cauchyYDown(Field3D &f, const BoutReal &t,
         b = bBndryFuncGen->generate(x, yValAtYDownBndry, z, t);
         // Set the ghost point
         f(xInd, firstLowerYGhost, zInd) =
-            (1.0 / (120.0 * coord->dy(xInd, firstLowerYGhost) - 115.0)) *
-            (-15.0 * (24.0 * coord->dy(xInd, firstLowerYGhost) + 7.0) *
-                 f(xInd, firstLowerYGhost + 1, zInd) +
-             15.0 * (8.0 * coord->dy(xInd, firstLowerYGhost) - 1.0) *
-                 f(xInd, firstLowerYGhost + 2, zInd) -
-             (24.0 * coord->dy(xInd, firstLowerYGhost) - 5.0) *
-                 f(xInd, firstLowerYGhost + 3, zInd) +
-             (24.0 * coord->dy(xInd, firstLowerYGhost)) * (16.0 * a + 5.0 * b));
+            3.0 * f(xInd, firstLowerYGhost + 1, zInd) -
+            f(xInd, firstLowerYGhost + 2, zInd) / 3.0 +
+            f(xInd, firstLowerYGhost + 3, zInd) / 25.0 - (128.0 / 75.0) * a -
+            (8.0 / 5.0) * b * coord->dy(xInd, firstLowerYGhost);
       }
     }
   }
@@ -564,9 +565,6 @@ void OwnBCs::cauchyYDown(Field3D &f, const BoutReal &t,
 void OwnBCs::prepareCauchy(const std::string &section) {
   TRACE("Halt in OwnBCs::prepareCauchy");
 
-  output << "\n\n\n!!!WARNING: Only first order convergence found with "
-            "CauchyBC!!!\n\n\n"
-         << std::endl;
   getAFunction(section);
   getBFunction(section);
   getYValAtYDownBndry();
