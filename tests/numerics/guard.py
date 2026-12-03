@@ -45,11 +45,13 @@ CPP_EXT = r"(cxx|hxx|cpp|hpp|cc|hh|h|c|ixx|ipp|tpp|txx|inl|inc)"
 # includes, or a source that CMake compiles
 CPP_PATTERNS = (re.compile(rf"(.+/)?[^/]+\.{CPP_EXT}", re.IGNORECASE),)
 INP_PATTERN = re.compile(r"(.+/)?BOUT\.inp")
-# Every file of the harness folders, any extension, byte for byte: the scripts
+# Every file of these folders, any extension, byte for byte. .github holds the
+# workflows, local actions, owners and dependabot. The harness folders hold the scripts
 # and their tolerances, the references, the excuse list of the convergence
 # orders (known-orders.json), the guard itself, and any file that shadows an
 # import of a script (the folder of a script comes first on sys.path)
 WHOLE_PATTERNS = (
+    re.compile(r"\.github/.+"),
     re.compile(r"tests/regression/.+"),
     re.compile(r"tests/numerics/.+"),
 )
@@ -62,8 +64,6 @@ RAW_PATTERNS = (
     re.compile(r"docker/Dockerfile\.bout5"),
     re.compile(r"(.+/)?CMakeLists\.txt"),
     re.compile(r".+\.cmake"),
-    # Everything under .github (workflows, local actions, owners, dependabot)
-    re.compile(r"\.github/.+"),
     # What pytest reads
     re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)"),
     # What git rewrites (line endings, encodings) or fetches at checkout
@@ -128,8 +128,13 @@ TOKEN = re.compile(
 )
 INCLUDE = re.compile(r"\s*#\s*include\b")
 INCLUDE_TARGET = re.compile(
-    r'\s*#\s*(?:include|include_next|import)\s*(?:"(?P<quoted>[^"\n]+)"|<(?P<angled>[^>\n]+)>)'
+    r"\s*#\s*(?P<directive>include_next|include|import)\s*"
+    r'(?:"(?P<quoted>[^"\n]+)"|<(?P<angled>[^>\n]+)>)'
 )
+# Line breaks that str.splitlines (pytest's reader, setuptools) honours and a
+# configparser reading a string does not; NUL can spell the hidden default
+# section of the parser below
+CFG_UNSAFE = re.compile("[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029\x00]")
 Token = Tuple[str, int]
 
 
@@ -664,6 +669,27 @@ def lint_free_toml(text: str) -> Optional[Dict[str, Any]]:
     return data
 
 
+def typed(value: Any) -> Any:
+    """Tag every TOML value with its type, so ``true``, ``1`` and ``1.0`` differ.
+
+    Parameters
+    ----------
+    value : Any
+        A parsed TOML value.
+
+    Returns
+    -------
+    Any
+        Tables as dicts and arrays as lists of tagged values, every other value
+        as its type name and ``repr``.
+    """
+    if isinstance(value, dict):
+        return {key: typed(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [typed(item) for item in value]
+    return (type(value).__name__, repr(value))
+
+
 def compare_toml(old: str, new: str) -> List[str]:
     """Compare two ``pyproject.toml`` files without the lint tool settings.
 
@@ -683,6 +709,7 @@ def compare_toml(old: str, new: str) -> List[str]:
     a, b = lint_free_toml(old), lint_free_toml(new)
     if a is None or b is None:
         return compare_raw(old, new)
+    a, b = typed(a), typed(b)
     if a == b:
         return []
     changed = []
@@ -734,7 +761,9 @@ def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
     -------
     dict or None
         Section to its options, without ``[mypy]`` and ``[mypy-*]``, or
-        ``None`` if the file cannot be read, so the caller compares bytes.
+        ``None`` if the file cannot be read or holds a line break that another
+        reader splits on but this one does not, or a NUL, so the caller
+        compares bytes.
     """
     parser = CaseConfig(
         interpolation=None,
@@ -742,6 +771,8 @@ def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
         default_section="\x00none",
         inline_comment_prefixes=None,
     )
+    if CFG_UNSAFE.search(text):
+        return None
     try:
         text.encode("utf-8")
         parser.read_string(text)
@@ -845,7 +876,8 @@ def includes(text: str) -> List[Tuple[str, bool]]:
     Returns
     -------
     list
-        The named path and whether it was in quotes (else angle brackets). An
+        The named path and whether it is looked up beside the including file
+        first (a quoted ``#include`` or ``#import``, not ``#include_next``). An
         include through a macro names no file and is not listed; the macro is
         C++ and compared as such.
     """
@@ -854,17 +886,21 @@ def includes(text: str) -> List[Tuple[str, bool]]:
         match = INCLUDE_TARGET.match(line)
         if match:
             quoted = match.group("quoted")
-            found.append((quoted or match.group("angled"), quoted is not None))
+            # include_next skips the folder of the including file
+            first_beside = (
+                quoted is not None and match.group("directive") != "include_next"
+            )
+            found.append((quoted or match.group("angled"), first_beside))
     return found
 
 
 def resolve_include(
-    paths: Dict[str, List[str]], including: str, target: str, quoted: bool
+    paths: Dict[str, List[str]], including: str, target: str, first_beside: bool
 ) -> List[str]:
     """Find the files of a commit that an ``#include`` can name.
 
     A quoted include is looked up beside the including file first, as the
-    compiler does. Otherwise, or if no file is there, any file whose path ends
+    compiler does (``#include_next`` skips that folder). Otherwise, or if no file is there, any file whose path ends
     in the named path counts, which covers every include folder a build could
     add without reading the build. Nothing found means a system or BOUT++
     header; a file added later at a matching path is found in that commit.
@@ -877,15 +913,15 @@ def resolve_include(
         Path of the file holding the directive.
     target : str
         The named path.
-    quoted : bool
-        Whether the name was in quotes.
+    first_beside : bool
+        Whether the file beside the including file wins if it exists.
 
     Returns
     -------
     list
         Paths in the commit.
     """
-    if quoted:
+    if first_beside:
         beside = posixpath.normpath(
             posixpath.join(posixpath.dirname(including), target)
         )
@@ -928,8 +964,8 @@ def include_closure(
         mode, blob = tree[path]
         if mode not in REGULAR:
             continue
-        for target, quoted in includes(read(blob)):
-            for found in resolve_include(paths, path, target, quoted):
+        for target, first_beside in includes(read(blob)):
+            for found in resolve_include(paths, path, target, first_beside):
                 closure.add(found)
                 if found not in seen:
                     seen.add(found)

@@ -1483,6 +1483,49 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         [CPP_REFORMAT],
     ),
+    # Review round 1: a section that configparser folds into a mypy option
+    # but pytest reads, behind a line break other than a newline
+    "setup.cfg section behind a carriage return": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "strict_optional=True",
+                "strict_optional=True\r[tool:pytest]\raddopts = -k nothing",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 1: a section named as the parser's own default section
+    "setup.cfg option moved into the hidden default section": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "[tool:pytest]\naddopts = -q\n",
+                "[tool:pytest]\n\n[\x00none]\naddopts = -q\n",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 1: everything under .github is bytes, whatever its name
+    "lint settings under .github": (
+        lambda r: {
+            ".github/pyproject.toml": "[tool.ruff]\nline-length = 100\n",
+            ".github/x.cxx": "int x; // a comment\n",
+        },
+        [".github/pyproject.toml", ".github/x.cxx"],
+    ),
+    # Review round 1: true and 1 are equal in Python, not in TOML
+    "pyproject boolean became an integer": (
+        lambda r: {
+            "pyproject.toml": replaced(r("pyproject.toml"), "x = true", "x = 1")
+        },
+        ["pyproject.toml"],
+    ),
+    # Review round 1: #include_next skips the file beside and names another
+    "file named by include_next": (
+        lambda r: {"common/inc/table.def": "9.0\n"},
+        ["common/inc/table.def"],
+    ),
     # B 19: a key moved out of what pytest reads into the ruff table
     "pytest key moved into ruff": (
         lambda r: {
@@ -1500,6 +1543,21 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
 FAILING_BASE: Dict[str, Callable[[Read], Edits]] = {
     "pytest key moved into ruff": lambda r: {
         "pyproject.toml": r("pyproject.toml") + PYTEST_Q
+    },
+    "setup.cfg option moved into the hidden default section": lambda r: {
+        "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
+    },
+    "lint settings under .github": lambda r: {
+        ".github/pyproject.toml": "[tool.ruff]\nline-length = 88\n",
+        ".github/x.cxx": "int x;\n",
+    },
+    "pyproject boolean became an integer": lambda r: {
+        "pyproject.toml": r("pyproject.toml")
+        + "\n[tool.pytest.ini_options]\nx = true\n"
+    },
+    "file named by include_next": lambda r: {
+        "celma/table.def": '#include_next "table.def"\n' + r("celma/table.def"),
+        "common/inc/table.def": "8.0\n",
     },
 }
 
