@@ -817,3 +817,21 @@ def test_a_digit_separator_in_a_float_that_starts_with_the_point():
     assert guard.is_digit_separator(".5'000", 2)
     tokens = [t for t, _ in guard.cpp_tokens("x = .5'000; // it's\ny = 1;")]
     assert tokens == ["x", "=", ".5'000", ";", "y", "=", "1", ";"]
+
+
+def test_bytes_that_are_no_utf8_are_reported_not_a_crash(capsys):
+    """A changed binary file (gzip, HDF5) gives a report line, not an exception."""
+    binary = b"\x1f\x8b\x08\x00\xff".decode("utf-8", "surrogateescape")
+    lines = guard.compare_raw("x\n", binary)
+    assert lines[0] == "content changed (2 -> 5 bytes)"
+    assert guard.printable(lines[-1]).isascii()
+    path = "tests/regression/reference.json.gz"
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**ENV, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        run_git("read-tree", "HEAD", env=env)
+        blob = run_git("hash-object", "-w", "--stdin", data=b"\x1f\x8b\xff\n")
+        run_git("update-index", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        tree = run_git("write-tree", env=env)
+    head = run_git("commit-tree", tree, "-p", "HEAD", "-m", "binary")
+    assert guard.main(["--repo", str(ROOT), "HEAD", head]) == 1
+    assert path in capsys.readouterr().out

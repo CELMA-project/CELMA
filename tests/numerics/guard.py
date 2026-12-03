@@ -580,7 +580,10 @@ def compare_raw(old: str, new: str) -> List[str]:
     """
     if old == new:
         return []
-    sizes = f"{len(old.encode())} -> {len(new.encode())} bytes"
+    # The texts keep undecodable bytes as escapes: encode them back the same way
+    size_old = len(old.encode("utf-8", "surrogateescape"))
+    size_new = len(new.encode("utf-8", "surrogateescape"))
+    sizes = f"{size_old} -> {size_new} bytes"
     diff = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
     first = [x for x in diff if x[:1] in "+-" and x[:3] not in ("+++", "---")][:6]
     return [f"content changed ({sizes})"] + ["    " + x[:160] for x in first]
@@ -676,6 +679,22 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
     return report
 
 
+def printable(text: str) -> str:
+    r"""Spell undecodable bytes of a report line as escapes such as ``\udc89``.
+
+    Parameters
+    ----------
+    text : str
+        A path or a report line, decoded with ``surrogateescape``.
+
+    Returns
+    -------
+    str
+        Text that any output encoding can write.
+    """
+    return text.encode("ascii", "backslashreplace").decode("ascii")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Print the changes between two commits.
 
@@ -696,9 +715,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     report = compare(args.repo, args.base, args.head)
     for path, changes in report.items():
-        print(path)
+        print(printable(path))
         for change in changes:
-            print(f"  {change}")
+            print(f"  {printable(change)}")
     if report:
         print(f"\nNumerics changed in {len(report)} file(s): consent needed.")
         return 1
