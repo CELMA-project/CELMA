@@ -6,6 +6,7 @@ refs are never touched.
 """
 
 import os
+import re
 import subprocess  # nosec
 import sys
 import tempfile
@@ -99,16 +100,16 @@ def test_formatting_only_commits_pass():
     """Whitespace, comments and include order are no change of the C++."""
     assert have(FORMATTING_ONLY), "the history is shallow: fetch with depth 0"
     assert have(FORMATTING_ONLY_2), "the history is shallow: fetch with depth 0"
-    # The clang-format commit also added a hook to .pre-commit-config.yaml, which
-    # is guarded now; every C++ file in it is formatting only
-    report = guard.compare(ROOT, FORMATTING_ONLY + "^", FORMATTING_ONLY)
-    assert list(report) == [".pre-commit-config.yaml"]
+    # The clang-format commit also added a hook to .pre-commit-config.yaml,
+    # which is lint configuration and not guarded; every C++ file in it is
+    # formatting only
+    assert guard.compare(ROOT, FORMATTING_ONLY + "^", FORMATTING_ONLY) == {}
     # A commit that only reformats one C++ file passes as a whole
     assert guard.compare(ROOT, FORMATTING_ONLY_2 + "^", FORMATTING_ONLY_2) == {}
     args = ["--repo", str(ROOT), FORMATTING_ONLY_2 + "^", FORMATTING_ONLY_2]
     assert guard.main(args) == 0
     assert (
-        guard.main(["--repo", str(ROOT), FORMATTING_ONLY + "^", FORMATTING_ONLY]) == 1
+        guard.main(["--repo", str(ROOT), FORMATTING_ONLY + "^", FORMATTING_ONLY]) == 0
     )
 
 
@@ -596,7 +597,6 @@ def test_the_push_path_reads_every_page_of_associated_pull_requests():
 @pytest.mark.parametrize(
     "path",
     [
-        ".pre-commit-config.yaml",
         "pyproject.toml",
         "tests/sub/pyproject.toml",
         "setup.cfg",
@@ -609,12 +609,16 @@ def test_the_push_path_reads_every_page_of_associated_pull_requests():
         ".github/CODEOWNERS",
     ],
 )
-def test_what_lint_and_pytest_run_is_guarded(path):
-    """Hooks, tool settings, conftest files and everything under .github trip."""
-    assert guard.kind_of(path) == "raw"
+def test_what_pytest_reads_is_guarded(path):
+    """Test runner settings, conftest files and everything under .github trip.
+
+    The lint configuration is not guarded: no check of the numbers runs it.
+    """
+    assert guard.kind_of(path) is not None
     report = guard.compare(ROOT, "HEAD", commit_with({path: "x\n"}))
     assert list(report) == [path]  # added, or the content changed if it exists
     assert guard.kind_of(".clang-format") is None
+    assert guard.kind_of(".pre-commit-config.yaml") is None
 
 
 def test_raw_string_literals_are_one_token():
@@ -998,6 +1002,124 @@ LOCAL_HOOK = (
 CPP_REFORMAT = "common/BOUTExtensions/src/ownOperators.cxx"
 
 # Must pass: what cannot change a computed number nor weaken a check
+PASSING: Dict[str, Callable[[Read], Edits]] = {
+    # Designer A 1, designer B 1: pull request #59 verbatim
+    "pull request 59": lambda r: {PRE_COMMIT: pr59(r)},
+    # A 2: every remote rev bumped at once, one written quoted
+    "every rev bumped, one quoted": lambda r: {
+        PRE_COMMIT: replaced(
+            re.sub(r"rev: (v?)(\d+)\.(\d+)\.(\d+)", r"rev: \1\2.\3.9", r(PRE_COMMIT)),
+            "rev: v6.0.9",
+            'rev: "v6.0.9"',
+        )
+    },
+    # A 3: comments added, edited and removed, blank lines added
+    "pre-commit comments and blank lines": lambda r: {
+        PRE_COMMIT: "# new\n\n"
+        + replaced(r(PRE_COMMIT), "# cppcheck is not", "# cppcheck isn't").replace(
+            "        # Filters beyond the old two:\n", ""
+        )
+    },
+    # A 10 to 16 and B 2, now passing (rule 1: the file left the guard)
+    "pre-commit local hook added": lambda r: {PRE_COMMIT: r(PRE_COMMIT) + LOCAL_HOOK},
+    "pre-commit cppcheck entry changed": lambda r: {
+        PRE_COMMIT: replaced(r(PRE_COMMIT), "--error-exitcode=1", "--error-exitcode=0")
+    },
+    "pre-commit cppcheck hook removed": lambda r: {
+        PRE_COMMIT: r(PRE_COMMIT).split("  # cppcheck is not")[0]
+    },
+    "pre-commit repo url to a fork": lambda r: {
+        PRE_COMMIT: replaced(
+            r(PRE_COMMIT), "astral-sh/ruff-pre-commit", "fork/ruff-pre-commit"
+        )
+    },
+    "pre-commit rev with yaml syntax": lambda r: {
+        PRE_COMMIT: replaced(r(PRE_COMMIT), "rev: v0.17.5", "rev: &a v0.17.6 # c")
+    },
+    "pre-commit rev bump plus unsafe fixes": lambda r: {
+        PRE_COMMIT: replaced(pr59(r), "args: [--fix]", "args: [--fix, --unsafe-fixes]")
+    },
+    "pre-commit top-level ci block": lambda r: {
+        PRE_COMMIT: r(PRE_COMMIT) + "ci:\n  autofix_prs: true\n"
+    },
+    # A 4, B 3: ruff settings
+    "pyproject ruff ignore entry added": lambda r: {
+        "pyproject.toml": replaced(
+            r("pyproject.toml"), '"B007",', '"B006",\n    "B007",'
+        )
+    },
+    "pyproject ruff line-length changed": lambda r: {
+        "pyproject.toml": replaced(
+            r("pyproject.toml"), "line-length = 88", "line-length = 100"
+        )
+    },
+    "pyproject ruff ignore entry dropped": lambda r: {
+        "pyproject.toml": replaced(
+            r("pyproject.toml"), '    "E741",    # ambiguous-variable-name\n', ""
+        )
+    },
+    # A 5, B 8: tables reordered, keys reordered, whitespace and comments
+    "pyproject reordered and reformatted": lambda r: {
+        "pyproject.toml": "\n".join(reversed(r("pyproject.toml").split("\n\n")))
+        .replace("line-length = 88\ntarget-version", "# c\ntarget-version")
+        .replace(
+            'target-version = "py312"', 'target-version="py312"\nline-length   =   88'
+        )
+    },
+    # A 6, B 4: mypy settings
+    "setup.cfg mypy sections": lambda r: {
+        "setup.cfg": replaced(
+            r("setup.cfg"), "strict_optional=True", "strict_optional=False"
+        ).split("[mypy-docs.source.*]")[0]
+        + "[mypy-x.*]\nignore_errors = True\n"
+    },
+    # A 7, B 7: tooling and documentation
+    "tooling and documentation": lambda r: {
+        ".clang-format": r(".clang-format") + "# x\n",
+        "tools/mypy_standalone.py": r("tools/mypy_standalone.py") + "# x\n",
+        "README.md": "x\n",
+        "tests/README.md": "x\n",
+        "docker/Dockerfile": r("docker/Dockerfile") + "# x\n",
+        "MES/polAvg/calculations/exactSolutions.ipynb": "{}\n",
+        "celma/notes.txt": "edited, still included nowhere\n",
+    },
+    # A 8: C++ reformatted only
+    "C++ reformatted": lambda r: {
+        CPP_REFORMAT: "// a comment\n" + r(CPP_REFORMAT).replace("(", " ( ", 5)
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(PASSING))
+def test_what_cannot_change_the_numbers_passes(scope_repo, case):
+    """Lint versions, lint and type settings, tooling, docs and formatting pass."""
+    repo, base = scope_repo
+    head = build(repo, base, PASSING[case](reader(repo, base)))
+    assert run_guard(repo, base, head) == (0, [])
+
+
+def test_pre_commit_config_with_crlf_on_both_sides_passes(scope_repo):
+    """Designer A 9: CRLF line endings on both sides and one rev bumped."""
+    repo, base = scope_repo
+    text = reader(repo, base)(PRE_COMMIT)
+    crlf = build(repo, base, {PRE_COMMIT: text.replace("\n", "\r\n")})
+    bumped = replaced(text, "rev: v0.17.5", "rev: v0.17.6").replace("\n", "\r\n")
+    assert run_guard(repo, crlf, build(repo, crlf, {PRE_COMMIT: bumped})) == (0, [])
+
+
+def test_pull_request_59_passes_on_the_real_history():
+    """The live check of pull request #59 against main before it."""
+    if not have(PR59):
+        pytest.skip("pull request #59 is not fetched (refs/pull/59/head)")
+    done = subprocess.run(  # nosec
+        [sys.executable, "-I", str(GUARD), SNAPSHOT, PR59],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout.decode()
+
+
 REGRESSION = "tests/regression/regression.py"
 TEST_YML = ".github/workflows/test.yml"
 DIGEST = "sha256:8ac515c6973d1df6e0a89da1a3178fab3d5276220b57f787bbc915450474c40e"
@@ -1349,6 +1471,18 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         ["tests/regression/mes-reference.json"],
     ),
+    # A 17, B 18: pull request #59 plus a one-token change of the C++
+    "pull request 59 plus a stencil": (
+        lambda r: {
+            PRE_COMMIT: pr59(r),
+            CPP_REFORMAT: replaced(
+                r(CPP_REFORMAT),
+                "4.0 * DDXPhi(ghostIndX - 3",
+                "5.0 * DDXPhi(ghostIndX - 3",
+            ),
+        },
+        [CPP_REFORMAT],
+    ),
     # B 19: a key moved out of what pytest reads into the ruff table
     "pytest key moved into ruff": (
         lambda r: {
@@ -1379,3 +1513,16 @@ def test_what_can_change_the_numbers_or_weaken_a_check_fails(scope_repo, case):
         base = build(repo, base, FAILING_BASE[case](reader(repo, base)))
     head = build(repo, base, edits(reader(repo, base)))
     assert run_guard(repo, base, head) == (1, paths)
+
+
+def test_lint_settings_fail_closed_without_tomllib(scope_repo):
+    """Designer A 31: a runner without tomllib compares pyproject.toml byte for byte."""
+    repo, base = scope_repo
+    text = reader(repo, base)("pyproject.toml")
+    head = build(
+        repo,
+        base,
+        {"pyproject.toml": replaced(text, "line-length = 88", "line-length = 100")},
+    )
+    hidden = "sys.modules['tomllib'] = None"
+    assert run_guard(repo, base, head, hidden) == (1, ["pyproject.toml"])

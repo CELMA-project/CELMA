@@ -7,12 +7,17 @@ streams, so formatting and comments do not count; header guards and every
 ``#include`` do, and only a reorder within a block of adjacent ``#include``
 lines is ignored), every ``BOUT.inp`` (as options with every value in order, so
 comments, spacing and the spelling of plain decimal numbers do not count),
-and a set of files that are compared byte for byte: everything under
-``tests/regression/`` and ``tests/numerics/`` (the harness, its tolerances, the
-references, the excuse list of the convergence orders and the guard itself),
-the build image, compiler flags, lint and test configuration, everything under
-``.github/``, every ``.gitattributes``, ``.gitmodules``, grid and data files,
-compiled modules under ``tests/`` and every file a C++ file includes.
+every ``pyproject.toml`` without its ``tool.ruff`` and ``tool.mypy`` tables,
+every ``setup.cfg`` without its ``mypy`` sections, and a set of files that are
+compared byte for byte: everything under ``tests/regression/`` and
+``tests/numerics/`` (the harness, its tolerances, the references, the excuse
+list of the convergence orders and the guard itself), the build image, compiler
+flags, test runner configuration, everything under ``.github/``, every
+``.gitattributes``, ``.gitmodules``, grid and data files, compiled modules
+under ``tests/`` and every file a C++ file includes. Lint configuration
+(``.pre-commit-config.yaml``, ``.clang-format``, the lint and type settings) is
+not guarded: nothing that computes or checks the numbers runs it, and what a
+hook writes lands in files the guard compares on their own.
 
 Modified, deleted or added guarded content is a change, and so is a changed
 file mode or symlink.
@@ -24,14 +29,16 @@ anything changed, else 0.
 """
 
 import argparse
+import configparser
 import difflib
+import importlib
 import math
 import posixpath
 import re
 import subprocess  # nosec
 import sys
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 CPP_EXT = r"(cxx|hxx|cpp|hpp|cc|hh|h|c|ixx|ipp|tpp|txx|inl|inc)"
 # C++ anywhere in the repository: any folder can hold a header that a model
@@ -46,6 +53,10 @@ WHOLE_PATTERNS = (
     re.compile(r"tests/regression/.+"),
     re.compile(r"tests/numerics/.+"),
 )
+# Compared without the settings of the lint and type tools only
+TOML_PATTERN = re.compile(r"(.+/)?pyproject\.toml")
+CFG_PATTERN = re.compile(r"(.+/)?setup\.cfg")
+LINT_TOOLS = ("ruff", "mypy")
 DATA_EXT = r"(nc|h5|hdf5|grd|dat|npy|npz)"
 RAW_PATTERNS = (
     re.compile(r"docker/Dockerfile\.bout5"),
@@ -53,11 +64,8 @@ RAW_PATTERNS = (
     re.compile(r".+\.cmake"),
     # Everything under .github (workflows, local actions, owners, dependabot)
     re.compile(r"\.github/.+"),
-    # What lint and pytest run and read: a local hook, the tool settings, any
-    # conftest.py. .clang-format is not here: it only shapes whitespace
-    re.compile(r"\.pre-commit-config\.yaml"),
-    re.compile(r"(.+/)?pyproject\.toml"),
-    re.compile(r"(.+/)?(setup\.cfg|pytest\.ini|tox\.ini|conftest\.py)"),
+    # What pytest reads
+    re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)"),
     # What git rewrites (line endings, encodings) or fetches at checkout
     re.compile(r"(.+/)?\.gitattributes"),
     re.compile(r"(.+/)?\.gitmodules"),
@@ -71,6 +79,8 @@ KINDS = (
     ("raw", WHOLE_PATTERNS),
     ("cpp", CPP_PATTERNS),
     ("inp", (INP_PATTERN,)),
+    ("toml", (TOML_PATTERN,)),
+    ("cfg", (CFG_PATTERN,)),
     ("raw", RAW_PATTERNS),
 )
 # Git modes of a file whose content is its text; a symlink or a submodule is
@@ -621,6 +631,152 @@ def compare_raw(old: str, new: str) -> List[str]:
     return [f"content changed ({sizes})"] + ["    " + x[:160] for x in first]
 
 
+def lint_free_toml(text: str) -> Optional[Dict[str, Any]]:
+    """Parse a ``pyproject.toml`` and drop the settings of the lint tools.
+
+    Parameters
+    ----------
+    text : str
+        Content of the file.
+
+    Returns
+    -------
+    dict or None
+        The parsed file without ``tool.ruff`` and ``tool.mypy`` (and without
+        ``tool`` if nothing else is in it), or ``None`` if the runner has no
+        ``tomllib`` or the file is no valid TOML, so the caller compares bytes.
+    """
+    try:
+        tomllib = importlib.import_module("tomllib")
+    except ImportError:
+        return None
+    try:
+        text.encode("utf-8")
+        data: Dict[str, Any] = tomllib.loads(text)
+    except (ValueError, UnicodeError):
+        return None
+    tool = data.get("tool")
+    if isinstance(tool, dict):
+        for name in LINT_TOOLS:
+            tool.pop(name, None)
+        if not tool:
+            del data["tool"]
+    return data
+
+
+def compare_toml(old: str, new: str) -> List[str]:
+    """Compare two ``pyproject.toml`` files without the lint tool settings.
+
+    Parameters
+    ----------
+    old : str
+        Content at the base commit.
+    new : str
+        Content at the head commit.
+
+    Returns
+    -------
+    list
+        One line per changed table, or the byte comparison if either side
+        cannot be read.
+    """
+    a, b = lint_free_toml(old), lint_free_toml(new)
+    if a is None or b is None:
+        return compare_raw(old, new)
+    if a == b:
+        return []
+    changed = []
+    for key in sorted(set(a) | set(b)):
+        x, y = a.get(key), b.get(key)
+        if key == "tool" and isinstance(x, dict) and isinstance(y, dict):
+            changed += [
+                f"tool.{name}"
+                for name in sorted(set(x) | set(y))
+                if x.get(name) != y.get(name)
+            ]
+        elif x != y:
+            changed.append(key)
+    return [f"settings changed: {', '.join(changed) or 'values'}"]
+
+
+class CaseConfig(configparser.ConfigParser):
+    """A config parser that keeps the case of option names."""
+
+    def optionxform(self, optionstr: str) -> str:
+        """Keep an option name as written.
+
+        Parameters
+        ----------
+        optionstr : str
+            Option name.
+
+        Returns
+        -------
+        str
+            The same name.
+        """
+        return optionstr
+
+
+def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
+    """Parse a ``setup.cfg`` and drop the sections of mypy.
+
+    ``[DEFAULT]`` is an ordinary section here, not values merged into every
+    other one, values are not interpolated, and a duplicate section or option
+    is an error.
+
+    Parameters
+    ----------
+    text : str
+        Content of the file.
+
+    Returns
+    -------
+    dict or None
+        Section to its options, without ``[mypy]`` and ``[mypy-*]``, or
+        ``None`` if the file cannot be read, so the caller compares bytes.
+    """
+    parser = CaseConfig(
+        interpolation=None,
+        strict=True,
+        default_section="\x00none",
+        inline_comment_prefixes=None,
+    )
+    try:
+        text.encode("utf-8")
+        parser.read_string(text)
+    except (configparser.Error, UnicodeError):
+        return None
+    return {
+        section: dict(parser.items(section, raw=True))
+        for section in parser.sections()
+        if section != "mypy" and not section.startswith("mypy-")
+    }
+
+
+def compare_cfg(old: str, new: str) -> List[str]:
+    """Compare two ``setup.cfg`` files without the mypy sections.
+
+    Parameters
+    ----------
+    old : str
+        Content at the base commit.
+    new : str
+        Content at the head commit.
+
+    Returns
+    -------
+    list
+        One line naming the changed sections, or the byte comparison if
+        either side cannot be read.
+    """
+    a, b = lint_free_cfg(old), lint_free_cfg(new)
+    if a is None or b is None:
+        return compare_raw(old, new)
+    changed = [x for x in sorted(set(a) | set(b)) if a.get(x) != b.get(x)]
+    return [f"sections changed: {', '.join(changed)}"] if changed else []
+
+
 def blob_text(repo: Path, blob: str) -> str:
     """Read a blob as text.
 
@@ -792,7 +948,8 @@ def kind_of(path: str) -> Optional[str]:
     Returns
     -------
     str or None
-        ``"cpp"``, ``"inp"``, ``"raw"`` or ``None`` if unguarded. A file that C++ includes is guarded too, see ``compare``.
+        ``"cpp"``, ``"inp"``, ``"toml"``, ``"cfg"``, ``"raw"`` or ``None`` if
+        unguarded. A file that C++ includes is guarded too, see ``compare``.
     """
     for kind, patterns in KINDS:
         if any(p.fullmatch(path) for p in patterns):
@@ -870,6 +1027,10 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
                     changes += compare_cpp(old, new)
                 elif kind == "inp":
                     changes += compare_inp(old, new)
+                elif kind == "toml":
+                    changes += compare_toml(old, new)
+                elif kind == "cfg":
+                    changes += compare_cfg(old, new)
                 else:
                     changes += compare_raw(old, new)
         if changes:
