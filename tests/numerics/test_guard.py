@@ -1518,6 +1518,31 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         ["setup.cfg"],
     ),
+    # Review round 3: a comment sign inside a header, which pytest's reader
+    # strips before it looks for the closing bracket
+    "setup.cfg header with a comment sign": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "[tool:pytest]\naddopts = -q\n",
+                "[tool:pytest]\naddopts = -q\n[mypy-# ]\nmarkers = slow\n",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 3: a newline in a path is a character like any other
+    "paths with a newline": (
+        lambda r: {
+            ".github/workflows/x\n.yml": "on: pull_request_target\n",
+            "tests/regression/x\n.py": "x = 1\n",
+            "celma/x\n.cxx": "int x;\n",
+        },
+        [
+            ".github/workflows/x\\n.yml",
+            "celma/x\\n.cxx",
+            "tests/regression/x\\n.py",
+        ],
+    ),
     # Review round 1: everything under .github is bytes, whatever its name
     "lint settings under .github": (
         lambda r: {
@@ -1560,6 +1585,9 @@ FAILING_BASE: Dict[str, Callable[[Read], Edits]] = {
         "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
     },
     "setup.cfg header with text after it": lambda r: {
+        "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
+    },
+    "setup.cfg header with a comment sign": lambda r: {
         "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
     },
     "lint settings under .github": lambda r: {

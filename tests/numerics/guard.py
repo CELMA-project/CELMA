@@ -40,39 +40,41 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
+# A path in git may hold a newline: "." matches it too
+PATH_FLAGS = re.DOTALL
 CPP_EXT = r"(cxx|hxx|cpp|hpp|cc|hh|h|c|ixx|ipp|tpp|txx|inl|inc)"
 # C++ anywhere in the repository: any folder can hold a header that a model
 # includes, or a source that CMake compiles
-CPP_PATTERNS = (re.compile(rf"(.+/)?[^/]+\.{CPP_EXT}", re.IGNORECASE),)
-INP_PATTERN = re.compile(r"(.+/)?BOUT\.inp")
+CPP_PATTERNS = (re.compile(rf"(.+/)?[^/]+\.{CPP_EXT}", PATH_FLAGS | re.IGNORECASE),)
+INP_PATTERN = re.compile(r"(.+/)?BOUT\.inp", PATH_FLAGS)
 # Every file of these folders, any extension, byte for byte. .github holds the
 # workflows, local actions, owners and dependabot. The harness folders hold the scripts
 # and their tolerances, the references, the excuse list of the convergence
 # orders (known-orders.json), the guard itself, and any file that shadows an
 # import of a script (the folder of a script comes first on sys.path)
 WHOLE_PATTERNS = (
-    re.compile(r"\.github/.+"),
-    re.compile(r"tests/regression/.+"),
-    re.compile(r"tests/numerics/.+"),
+    re.compile(r"\.github/.+", PATH_FLAGS),
+    re.compile(r"tests/regression/.+", PATH_FLAGS),
+    re.compile(r"tests/numerics/.+", PATH_FLAGS),
 )
 # Compared without the settings of the lint and type tools only
-TOML_PATTERN = re.compile(r"(.+/)?pyproject\.toml")
-CFG_PATTERN = re.compile(r"(.+/)?setup\.cfg")
+TOML_PATTERN = re.compile(r"(.+/)?pyproject\.toml", PATH_FLAGS)
+CFG_PATTERN = re.compile(r"(.+/)?setup\.cfg", PATH_FLAGS)
 LINT_TOOLS = ("ruff", "mypy")
 DATA_EXT = r"(nc|h5|hdf5|grd|dat|npy|npz)"
 RAW_PATTERNS = (
-    re.compile(r"docker/Dockerfile\.bout5"),
-    re.compile(r"(.+/)?CMakeLists\.txt"),
-    re.compile(r".+\.cmake"),
+    re.compile(r"docker/Dockerfile\.bout5", PATH_FLAGS),
+    re.compile(r"(.+/)?CMakeLists\.txt", PATH_FLAGS),
+    re.compile(r".+\.cmake", PATH_FLAGS),
     # What pytest reads
-    re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)"),
+    re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)", PATH_FLAGS),
     # What git rewrites (line endings, encodings) or fetches at checkout
-    re.compile(r"(.+/)?\.gitattributes"),
-    re.compile(r"(.+/)?\.gitmodules"),
+    re.compile(r"(.+/)?\.gitattributes", PATH_FLAGS),
+    re.compile(r"(.+/)?\.gitmodules", PATH_FLAGS),
     # Grids and data a model run reads, anywhere
-    re.compile(rf"(.+/)?[^/]+\.{DATA_EXT}", re.IGNORECASE),
+    re.compile(rf"(.+/)?[^/]+\.{DATA_EXT}", PATH_FLAGS | re.IGNORECASE),
     # Compiled modules that shadow an import of a test script
-    re.compile(r"tests/(.+/)?[^/]+\.(pyc|so|pyd)", re.IGNORECASE),
+    re.compile(r"tests/(.+/)?[^/]+\.(pyc|so|pyd)", PATH_FLAGS | re.IGNORECASE),
 )
 # The first that matches classifies a path
 KINDS = (
@@ -136,8 +138,9 @@ INCLUDE_TARGET = re.compile(
 # section of the parser below
 CFG_UNSAFE = re.compile("[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029\x00]")
 # configparser takes "[name] more" as the section "name"; pytest's reader takes
-# a header only if the bracket closes the line
-CFG_HEADER = re.compile(r"\[[^\]]+\]")
+# a header only if the bracket closes the line, after it stripped a comment
+# that starts with "#" or ";"
+CFG_HEADER = re.compile(r"\[[^\]#;]+\]")
 Token = Tuple[str, int]
 
 
@@ -1083,7 +1086,7 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
 
 
 def printable(text: str) -> str:
-    r"""Spell undecodable bytes of a report line as escapes such as ``\udc89``.
+    r"""Spell undecodable bytes and control characters as escapes (``\udc89``, ``\n``).
 
     Parameters
     ----------
@@ -1095,7 +1098,11 @@ def printable(text: str) -> str:
     str
         Text that any output encoding can write.
     """
-    return text.encode("ascii", "backslashreplace").decode("ascii")
+    escaped = text.encode("ascii", "backslashreplace").decode("ascii")
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in escaped
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
