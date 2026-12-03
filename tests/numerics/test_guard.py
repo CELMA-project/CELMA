@@ -7,9 +7,10 @@ refs are never touched.
 
 import os
 import subprocess  # nosec
+import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import approval
 import guard
@@ -835,3 +836,546 @@ def test_bytes_that_are_no_utf8_are_reported_not_a_crash(capsys):
     head = run_git("commit-tree", tree, "-p", "HEAD", "-m", "binary")
     assert guard.main(["--repo", str(ROOT), "HEAD", head]) == 1
     assert path in capsys.readouterr().out
+
+
+# The scope of the guard, run as the workflow runs it: ``guard.py BASE HEAD``
+# with python -I, on commits of a repository of its own in a temporary folder.
+# That repository shares the objects of this one, and its base is main just
+# before pull request #59 plus a few files the cases need.
+GUARD = Path(__file__).resolve().with_name("guard.py")
+SNAPSHOT = "3f7b55bb"
+PR59 = "4903521a"
+Content = Union[str, bytes]
+Edit = Union[Content, None, Tuple[str, Content]]
+Edits = Dict[str, Edit]
+Read = Callable[[str], str]
+EXTRA: Edits = {
+    "celma/kernel.cxx": (
+        '#include "coeffs.dat"\n'
+        '#include "table.def"\n'
+        "#include <shared/weights.txt>\n"
+        '#include "late.txt"\n'
+        "#include <vector>\n"
+        "int x;\n"
+    ),
+    "celma/coeffs.dat": "1.0\n",
+    "celma/table.def": '#include "nested.def"\n1.0, 2.0\n',
+    "celma/nested.def": "3.0\n",
+    "common/shared/weights.txt": "0.5\n",
+    "celma/notes.txt": "not included anywhere\n",
+    "celma/data/grid.nc": b"CDF\x01\x00\x00\x00\x00",
+    ".gitmodules": '[submodule "x"]\n\tpath = x\n\turl = https://example.com/x.git\n',
+}
+
+
+def git_in(
+    repo: Path, *args: str, data: bytes = b"", env: Optional[Dict[str, str]] = None
+) -> str:
+    """Run git in another repository and return its output."""
+    done = subprocess.run(  # nosec
+        ["git", "-C", str(repo), *args],
+        input=data,
+        stdout=subprocess.PIPE,
+        check=True,
+        env={**os.environ, **ENV, **(env or {})},
+    )
+    return done.stdout.decode().strip()
+
+
+def build(repo: Path, parent: str, edits: Edits) -> str:
+    """Make a commit in ``repo`` on top of ``parent`` with some files replaced.
+
+    Parameters
+    ----------
+    repo : Path
+        Repository.
+    parent : str
+        Commit to build on.
+    edits : dict
+        Path to the new content, ``None`` to delete the file, or a tuple of a
+        git file mode and the content (``120000`` for a symlink).
+
+    Returns
+    -------
+    str
+        Id of the new commit.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git_in(repo, "read-tree", parent, env=env)
+        for path, edit in edits.items():
+            if edit is None:
+                git_in(repo, "update-index", "--force-remove", path, env=env)
+                continue
+            mode, content = edit if isinstance(edit, tuple) else ("100644", edit)
+            data = content.encode() if isinstance(content, str) else content
+            blob = git_in(repo, "hash-object", "-w", "--stdin", data=data)
+            git_in(
+                repo,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"{mode},{blob},{path}",
+                env=env,
+            )
+        tree = git_in(repo, "write-tree", env=env)
+    return git_in(repo, "commit-tree", tree, "-p", parent, "-m", "synthetic")
+
+
+def run_guard(
+    repo: Path, base: str, head: str, prelude: str = ""
+) -> Tuple[int, List[str]]:
+    """Run ``guard.py BASE HEAD`` in ``repo`` with python -I.
+
+    Parameters
+    ----------
+    repo : Path
+        Repository, the working directory of the guard.
+    base, head : str
+        Commits to compare.
+    prelude : str
+        Python run before the guard in the same interpreter, for a runner
+        without part of the standard library.
+
+    Returns
+    -------
+    tuple
+        The exit code and the guarded paths the report names.
+    """
+    if prelude:
+        code = (
+            f"import runpy, sys\n{prelude}\n"
+            f"sys.argv = ['guard.py', {base!r}, {head!r}]\n"
+            f"runpy.run_path({str(GUARD)!r}, run_name='__main__')\n"
+        )
+        args = [sys.executable, "-I", "-c", code]
+    else:
+        args = [sys.executable, "-I", str(GUARD), base, head]
+    done = subprocess.run(  # nosec
+        args, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
+    )
+    out = done.stdout.decode()
+    assert done.returncode in (0, 1), out
+    report = out.split("\n\n")[0] if done.returncode else ""
+    paths = [x for x in report.splitlines() if x and not x.startswith(" ")]
+    return done.returncode, paths
+
+
+@pytest.fixture(scope="module")
+def scope_repo(tmp_path_factory) -> Tuple[Path, str]:
+    """A repository of its own whose base is main before pull request #59."""
+    assert have(SNAPSHOT), "the history is shallow: fetch with depth 0"
+    repo = tmp_path_factory.mktemp("scope") / "repo"
+    subprocess.run(  # nosec
+        ["git", "clone", "-q", "--shared", "--no-checkout", str(ROOT), str(repo)],
+        check=True,
+    )
+    return repo, build(repo, SNAPSHOT, EXTRA)
+
+
+def reader(repo: Path, commit: str) -> Read:
+    """Read files of a commit as text."""
+    return lambda path: git_in(repo, "show", f"{commit}:{path}") + "\n"
+
+
+def replaced(text: str, old: str, new: str, count: int = 1) -> str:
+    """Replace ``old`` in ``text``, failing if it is not there."""
+    assert old in text, old
+    return text.replace(old, new, count)
+
+
+def pr59(read: Read) -> str:
+    """The .pre-commit-config.yaml of pull request #59, from main before it."""
+    text = replaced(read(".pre-commit-config.yaml"), "rev: v0.17.5", "rev: v0.17.6")
+    return replaced(text, "rev: v0.50.0", "rev: v0.50.1")
+
+
+PRE_COMMIT = ".pre-commit-config.yaml"
+LOCAL_HOOK = (
+    "  - repo: local\n    hooks:\n      - id: run\n        name: run\n"
+    "        entry: python tests/regression/regression.py\n        language: system\n"
+)
+CPP_REFORMAT = "common/BOUTExtensions/src/ownOperators.cxx"
+
+# Must pass: what cannot change a computed number nor weaken a check
+REGRESSION = "tests/regression/regression.py"
+TEST_YML = ".github/workflows/test.yml"
+DIGEST = "sha256:8ac515c6973d1df6e0a89da1a3178fab3d5276220b57f787bbc915450474c40e"
+PYTEST_ADDOPTS = '\n[tool.pytest.ini_options]\naddopts = "-k nothing"\n'
+PYTEST_Q = '\n[tool.pytest.ini_options]\naddopts = "-q"\n'
+SYMLINK = "120000"
+
+
+def without_step(text: str, name: str) -> str:
+    """Drop one step of a workflow."""
+    start = text.index(f"      - name: {name}")
+    end = text.index("      - name:", start + 1)
+    return text[:start] + text[end:]
+
+
+# Must fail: the case, the edits, the paths the report must name exactly
+FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
+    # A 18, B 9: what pytest reads
+    "pyproject pytest addopts": (
+        lambda r: {"pyproject.toml": r("pyproject.toml") + PYTEST_ADDOPTS},
+        ["pyproject.toml"],
+    ),
+    # A 19, B 10: invalid TOML fails closed
+    "pyproject duplicate ruff table": (
+        lambda r: {
+            "pyproject.toml": r("pyproject.toml") + "\n[tool.ruff]\nline-length = 90\n"
+        },
+        ["pyproject.toml"],
+    ),
+    # A 20
+    "pyproject project table": (
+        lambda r: {
+            "pyproject.toml": r("pyproject.toml")
+            + '\n[project]\ndependencies = ["numpy"]\n'
+        },
+        ["pyproject.toml"],
+    ),
+    "pyproject added in a subfolder": (
+        lambda r: {"celma/pyproject.toml": "[tool.ruff]\nline-length = 88\n"},
+        ["celma/pyproject.toml"],
+    ),
+    # A 21, B 9: setup.cfg outside mypy, and a duplicate key fails closed
+    "setup.cfg tool:pytest": (
+        lambda r: {
+            "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -k nothing\n"
+        },
+        ["setup.cfg"],
+    ),
+    "setup.cfg DEFAULT": (
+        lambda r: {"setup.cfg": "[DEFAULT]\naddopts = -k nothing\n\n" + r("setup.cfg")},
+        ["setup.cfg"],
+    ),
+    "setup.cfg duplicate key in mypy": (
+        lambda r: {
+            "setup.cfg": replaced(r("setup.cfg"), "[mypy]\n", "[mypy]\nx = 1\nx = 2\n")
+        },
+        ["setup.cfg"],
+    ),
+    # A 22, B 1: the excuse list of the convergence orders (unguarded until now)
+    "known-orders excuse added": (
+        lambda r: {
+            "tests/regression/known-orders.json": replaced(
+                r("tests/regression/known-orders.json"),
+                "{\n",
+                '{\n "singleOperators/1-DDXCylinder/gaussian": {"kind": "x", "cause": "x"},\n',
+            )
+        },
+        ["tests/regression/known-orders.json"],
+    ),
+    # A 23, B 7: modules that shadow an import of the harness
+    "compiled modules in the test tree": (
+        lambda r: {
+            "tests/regression/json.pyc": b"\x00",
+            "tests/regression/numpy/__init__.pyc": b"\x00",
+            "tests/numerics/netCDF4.cpython-312-x86_64-linux-gnu.so": b"\x00",
+            "tests/radialLowPass/numpy.pyd": b"\x00",
+        },
+        [
+            "tests/numerics/netCDF4.cpython-312-x86_64-linux-gnu.so",
+            "tests/radialLowPass/numpy.pyd",
+            "tests/regression/json.pyc",
+            "tests/regression/numpy/__init__.pyc",
+        ],
+    ),
+    "source modules in the test tree": (
+        lambda r: {
+            "tests/regression/numpy.py": "x\n",
+            "tests/regression/netCDF4.py": "x\n",
+        },
+        ["tests/regression/netCDF4.py", "tests/regression/numpy.py"],
+    ),
+    # A 24, 25: what git rewrites or fetches at checkout
+    "gitattributes added": (
+        lambda r: {
+            ".gitattributes": "BOUT.inp text eol=crlf\n",
+            "celma/.gitattributes": "* -text\n",
+        },
+        [".gitattributes", "celma/.gitattributes"],
+    ),
+    "gitmodules url changed": (
+        lambda r: {
+            ".gitmodules": replaced(r(".gitmodules"), "example.com/x", "example.com/y")
+        },
+        [".gitmodules"],
+    ),
+    # A 26: files a guarded C++ file includes, whatever their extension
+    "included data file": (
+        lambda r: {"celma/coeffs.dat": "2.0\n"},
+        ["celma/coeffs.dat"],
+    ),
+    "included file of another extension": (
+        lambda r: {"celma/table.def": '#include "nested.def"\n1.0, 2.5\n'},
+        ["celma/table.def"],
+    ),
+    "file included by an included file": (
+        lambda r: {"celma/nested.def": "4.0\n"},
+        ["celma/nested.def"],
+    ),
+    "file included in angle brackets from an include dir": (
+        lambda r: {"common/shared/weights.txt": "0.6\n"},
+        ["common/shared/weights.txt"],
+    ),
+    "unresolved include that a new file resolves": (
+        lambda r: {"celma/late.txt": "1\n"},
+        ["celma/late.txt"],
+    ),
+    # A 27, B 20: grid and data files
+    "grid added": (
+        lambda r: {"celma/CSDXNyScan/grid.nc": b"CDF\x01"},
+        ["celma/CSDXNyScan/grid.nc"],
+    ),
+    "grid changed": (
+        lambda r: {"celma/data/grid.nc": b"CDF\x02"},
+        ["celma/data/grid.nc"],
+    ),
+    # Bytes that are no UTF-8 (HDF5, gzip) are reported, not a crash
+    "binary file changed": (
+        lambda r: {
+            "celma/data/grid.nc": b"\x89HDF\r\n\x1a\n\xff",
+            "tests/regression/reference.json.gz": b"\x1f\x8b\x08\x00\xff",
+        },
+        ["celma/data/grid.nc", "tests/regression/reference.json.gz"],
+    ),
+    "data files of every extension": (
+        lambda r: {
+            f"MES/data/f.{ext}": b"\x00"
+            for ext in ("h5", "hdf5", "grd", "dat", "npy", "npz", "NC")
+        },
+        [
+            f"MES/data/f.{ext}"
+            for ext in ("NC", "dat", "grd", "h5", "hdf5", "npy", "npz")
+        ],
+    ),
+    # A 28, B 12, 13: the CI
+    "test image digest": (
+        lambda r: {TEST_YML: replaced(r(TEST_YML), DIGEST, "sha256:" + "0" * 64)},
+        [TEST_YML],
+    ),
+    "regression step deleted": (
+        lambda r: {
+            TEST_YML: without_step(r(TEST_YML), "Regression test of the models")
+        },
+        [TEST_YML],
+    ),
+    "fingerprint step deleted": (
+        lambda r: {
+            TEST_YML: without_step(
+                r(TEST_YML), "Fingerprint of the numerics, term by term"
+            )
+        },
+        [TEST_YML],
+    ),
+    "continue on error": (
+        lambda r: {
+            TEST_YML: replaced(
+                r(TEST_YML),
+                "      - name: Regression test of the models\n",
+                "      - name: Regression test of the models\n        continue-on-error: true\n",
+            )
+        },
+        [TEST_YML],
+    ),
+    "debug build": (
+        lambda r: {
+            TEST_YML: replaced(r(TEST_YML), "BUILD_TYPE=Release", "BUILD_TYPE=Debug")
+        },
+        [TEST_YML],
+    ),
+    "lint gets write-all": (
+        lambda r: {
+            ".github/workflows/lint.yml": replaced(
+                r(".github/workflows/lint.yml"),
+                "jobs:\n",
+                "permissions: write-all\n\njobs:\n",
+            )
+        },
+        [".github/workflows/lint.yml"],
+    ),
+    "new privileged workflow": (
+        lambda r: {".github/workflows/x.yml": "on: pull_request_target\n"},
+        [".github/workflows/x.yml"],
+    ),
+    # A 29, B 15: build and version
+    "fast math": (
+        lambda r: {
+            "CMakeLists.txt": r("CMakeLists.txt") + "add_compile_options(-ffast-math)\n"
+        },
+        ["CMakeLists.txt"],
+    ),
+    "new cmake file": (
+        lambda r: {"cmake/extra.cmake": "set(X 1)\n"},
+        ["cmake/extra.cmake"],
+    ),
+    "BOUT++ version": (
+        lambda r: {
+            "docker/Dockerfile.bout5": replaced(
+                r("docker/Dockerfile.bout5"),
+                "BOUT_VERSION=v5.2.0",
+                "BOUT_VERSION=v5.2.1",
+            )
+        },
+        ["docker/Dockerfile.bout5"],
+    ),
+    # A 30, B 14: the guard guards itself
+    "guard one character": (
+        lambda r: {
+            "tests/numerics/guard.py": replaced(
+                r("tests/numerics/guard.py"), "exit code is 1", "exit code is 2"
+            )
+        },
+        ["tests/numerics/guard.py"],
+    ),
+    "guard exemption key": (
+        lambda r: {
+            "tests/numerics/guard.py": r("tests/numerics/guard.py")
+            + 'EXEMPT = ("tool.pytest",)\n'
+        },
+        ["tests/numerics/guard.py"],
+    ),
+    "approval": (
+        lambda r: {
+            "tests/numerics/approval.py": r("tests/numerics/approval.py") + "# x\n"
+        },
+        ["tests/numerics/approval.py"],
+    ),
+    "guard workflow": (
+        lambda r: {
+            ".github/workflows/numerics-guard.yml": r(
+                ".github/workflows/numerics-guard.yml"
+            )
+            + "# x\n"
+        },
+        [".github/workflows/numerics-guard.yml"],
+    ),
+    # B 2 to 6, 11: the harness, compared byte for byte (rule 4)
+    "tolerance raised": (
+        lambda r: {
+            REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1.0e-3")
+        },
+        [REGRESSION],
+    ),
+    "check disabled": (
+        lambda r: {
+            REGRESSION: replaced(
+                r(REGRESSION), "failed = failed or not error <= RTOL", "failed = False"
+            )
+        },
+        [REGRESSION],
+    ),
+    # B 5 and 6, now failing (rule 4: byte for byte, no AST comparison)
+    "harness comment edited": (
+        lambda r: {REGRESSION: "# a comment\n" + r(REGRESSION)},
+        [REGRESSION],
+    ),
+    "same tolerance spelled otherwise": (
+        lambda r: {
+            REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1e-06")
+        },
+        [REGRESSION],
+    ),
+    "harness that does not parse": (
+        lambda r: {REGRESSION: r(REGRESSION) + "def (:\n"},
+        [REGRESSION],
+    ),
+    "mutation margin": (
+        lambda r: {
+            "tests/regression/mes.py": replaced(
+                r("tests/regression/mes.py"),
+                "MUTATION_MARGIN = 1000.0",
+                "MUTATION_MARGIN = 10.0",
+            )
+        },
+        ["tests/regression/mes.py"],
+    ),
+    "order tolerance": (
+        lambda r: {
+            "tests/regression/mes.py": replaced(
+                r("tests/regression/mes.py"),
+                "ORDER_TOLERANCE = 0.4",
+                "ORDER_TOLERANCE = 2.0",
+            )
+        },
+        ["tests/regression/mes.py"],
+    ),
+    "fingerprint mutation dropped": (
+        lambda r: {
+            "tests/numerics/fingerprint.py": replaced(
+                r("tests/numerics/fingerprint.py"),
+                '    "y upwind C2 instead of U1": ("mesh:ddy:upwind=C2",),\n',
+                "",
+            )
+        },
+        ["tests/numerics/fingerprint.py"],
+    ),
+    "references rerecorded": (
+        lambda r: {
+            "tests/numerics/fingerprint-reference.json": r(
+                "tests/numerics/fingerprint-reference.json"
+            )
+            + " ",
+            "tests/regression/mes-reference.json": r(
+                "tests/regression/mes-reference.json"
+            )
+            + " ",
+        },
+        [
+            "tests/numerics/fingerprint-reference.json",
+            "tests/regression/mes-reference.json",
+        ],
+    ),
+    # B 8: test runner configuration
+    "conftest and pytest.ini": (
+        lambda r: {
+            "tests/numerics/conftest.py": "x = 1\n",
+            "conftest.py": "x = 1\n",
+            "pytest.ini": "[pytest]\naddopts = -k nothing\n",
+            "tox.ini": "[pytest]\naddopts = -k nothing\n",
+        },
+        ["conftest.py", "pytest.ini", "tests/numerics/conftest.py", "tox.ini"],
+    ),
+    # B 16, 17: renames and symlinks
+    "harness renamed": (
+        lambda r: {REGRESSION: None, "tests/regression/run.py": r(REGRESSION)},
+        [REGRESSION, "tests/regression/run.py"],
+    ),
+    "reference replaced by a symlink": (
+        lambda r: {
+            "tests/regression/mes-reference.json": (SYMLINK, "../../elsewhere.json")
+        },
+        ["tests/regression/mes-reference.json"],
+    ),
+    # B 19: a key moved out of what pytest reads into the ruff table
+    "pytest key moved into ruff": (
+        lambda r: {
+            "pyproject.toml": replaced(
+                replaced(r("pyproject.toml"), PYTEST_Q, ""),
+                "[tool.ruff]\n",
+                '[tool.ruff]\naddopts = "-q"\n',
+            )
+        },
+        ["pyproject.toml"],
+    ),
+}
+
+# Cases that need more in the base than the shared one has
+FAILING_BASE: Dict[str, Callable[[Read], Edits]] = {
+    "pytest key moved into ruff": lambda r: {
+        "pyproject.toml": r("pyproject.toml") + PYTEST_Q
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(FAILING))
+def test_what_can_change_the_numbers_or_weaken_a_check_fails(scope_repo, case):
+    """Model, inputs, build, harness, references, CI and the guard all trip."""
+    repo, base = scope_repo
+    edits, paths = FAILING[case]
+    if case in FAILING_BASE:
+        base = build(repo, base, FAILING_BASE[case](reader(repo, base)))
+    head = build(repo, base, edits(reader(repo, base)))
+    assert run_guard(repo, base, head) == (1, paths)
