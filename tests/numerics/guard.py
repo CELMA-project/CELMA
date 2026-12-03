@@ -135,6 +135,9 @@ INCLUDE_TARGET = re.compile(
 # configparser reading a string does not; NUL can spell the hidden default
 # section of the parser below
 CFG_UNSAFE = re.compile("[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029\x00]")
+# configparser takes "[name] more" as the section "name"; pytest's reader takes
+# a header only if the bracket closes the line
+CFG_HEADER = re.compile(r"\[[^\]]+\]")
 Token = Tuple[str, int]
 
 
@@ -762,8 +765,9 @@ def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
     dict or None
         Section to its options, without ``[mypy]`` and ``[mypy-*]``, or
         ``None`` if the file cannot be read or holds a line break that another
-        reader splits on but this one does not, or a NUL, so the caller
-        compares bytes.
+        reader splits on but this one does not, a NUL, or a line that starts
+        with ``[`` and is no whole section header, so the caller compares
+        bytes.
     """
     parser = CaseConfig(
         interpolation=None,
@@ -773,6 +777,10 @@ def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
     )
     if CFG_UNSAFE.search(text):
         return None
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("[") and not CFG_HEADER.fullmatch(stripped):
+            return None
     try:
         text.encode("utf-8")
         parser.read_string(text)

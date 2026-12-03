@@ -1506,6 +1506,18 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         ["setup.cfg"],
     ),
+    # Review round 2: a header with text after its bracket, which configparser
+    # takes as a section and pytest as a value
+    "setup.cfg header with text after it": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "[tool:pytest]\naddopts = -q\n",
+                "[tool:pytest]\naddopts = -q\n[mypy-x] = 1\nmarkers = slow\n",
+            )
+        },
+        ["setup.cfg"],
+    ),
     # Review round 1: everything under .github is bytes, whatever its name
     "lint settings under .github": (
         lambda r: {
@@ -1545,6 +1557,9 @@ FAILING_BASE: Dict[str, Callable[[Read], Edits]] = {
         "pyproject.toml": r("pyproject.toml") + PYTEST_Q
     },
     "setup.cfg option moved into the hidden default section": lambda r: {
+        "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
+    },
+    "setup.cfg header with text after it": lambda r: {
         "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
     },
     "lint settings under .github": lambda r: {
