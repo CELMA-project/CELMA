@@ -30,7 +30,8 @@ Other than that: Expected convergence :D
 Update 2026-12:
 ===============
 - After the port to BOUT++ 5 the cases crashed because they did not create
-  ownOp; pull request 56 fixed that. CI, ny 32, 64, 128:
+  ownOp; pull request 56 fixed that. CI, at the three
+  resolutions of tests/regression/mes.py:
   + twoGaussians: order 2.0
   + twoGaussiansSwapped: order 1.0
   + twoNormalGaussians: order 1.0, no divergence
