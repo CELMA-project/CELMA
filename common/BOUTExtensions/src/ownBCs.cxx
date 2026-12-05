@@ -487,7 +487,7 @@ void OwnBCs::parDensMomSheath(Field3D &momDensPar, const Field3D &uIPar,
  *
  * \param[in] f The field to set the ghost point for
  * \param[in] a The value at the boundary \$f f(0)=a \$f
- * \param[in] b The derivative at the boundary \$f \partial_z f\big|_0=b \$f
+ * \param[in] b The derivative at the boundary \$f \partial_y f\big|_0=b \$f
  * \param[in] t The current simulation time
  * \param[in] yUpExtrapolate True if we want to extrapolate to yUp
  *
