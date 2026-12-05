@@ -1,9 +1,11 @@
 name: Numerics guard
 
 # Fails a pull request that changes the numerics (equations, operators,
-# stencils, boundary conditions, inputs, solver and inversion settings, the
-# BOUT++ image, compiler flags, the references, every workflow or this guard)
-# unless an approver (ALLOWED_APPROVERS) approved that head against that base.
+# stencils, boundary conditions, inputs, solver and inversion settings, files
+# the C++ includes, grid and data files, the BOUT++ image, compiler flags, the
+# regression harness, its tolerances and references, test runner settings,
+# every workflow or this guard) unless an approver (ALLOWED_APPROVERS) approved
+# that head against that base. Lint configuration is not guarded.
 #
 # Another label added or removed is no event of the approval: its run neither
 # approves nor drops the label, it re-reads whether the approval still holds,

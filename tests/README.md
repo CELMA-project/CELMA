@@ -46,14 +46,20 @@ runs.
     among lines directly after one another; a header guard is a normal
     change), every `BOUT.inp` as a map of options (comments, spacing, order
     and number spelling ignored; continued lines read both ways; duplicate
-    keys and lines without `=` all count), and byte for byte the references,
-    the scripts of `tests/regression`, `docker/Dockerfile.bout5`, every
-    `CMakeLists.txt` and `.cmake`, everything under `.github/` and
-    `tests/numerics/`, `.pre-commit-config.yaml`, every `pyproject.toml`,
-    `setup.cfg`, `pytest.ini`, `tox.ini` and `conftest.py`, and any change of
-    the file mode or a symlink on guarded paths. Modified, deleted or added
-    guarded content is a change (a new local header can shadow an include). It
-    exits 1 on a change.
+    keys and lines without `=` all count), every `pyproject.toml` without its
+    `tool.ruff` and `tool.mypy` tables and every `setup.cfg` without its
+    `mypy` sections (parsed; a file that does not parse is compared byte for
+    byte), and byte for byte everything under `tests/regression/` and
+    `tests/numerics/` (scripts, tolerances, references, `known-orders.json`),
+    `docker/Dockerfile.bout5`, every `CMakeLists.txt` and `.cmake`, everything
+    under `.github/`, every `pytest.ini`, `tox.ini`, `conftest.py` and
+    `.gitattributes`, `.gitmodules`, grid and data files (`.nc`, `.h5`,
+    `.hdf5`, `.grd`, `.dat`, `.npy`, `.npz`), compiled modules (`.pyc`, `.so`,
+    `.pyd`) under `tests/`, every file a C++ file includes (directly or not),
+    and any change of the file mode or a symlink on guarded paths. Lint
+    configuration (`.pre-commit-config.yaml`, `.clang-format`, ruff and mypy
+    settings) is not guarded. Modified, deleted or added guarded content is a
+    change (a new local header can shadow an include). It exits 1 on a change.
   * `test_guard.py` proves the guard on the history: it fails on the commit that
     moved `[ddz]` to `[mesh:ddz]`, passes on a clang-format commit (and on the
     C++ of the first one) and fails on a synthetic boundary condition and
