@@ -8,8 +8,9 @@
 
 * [cauchyBC2ndOrderDerivative.ipynb](cauchyBC2ndOrderDerivative.ipynb) -
   Derivation of the Cauchy boundary condition using a second order
-  approximation of the derivative. Not used by the code, and not tested
-  since the fix of the derivative's scaling.
+  approximation of the derivative. Not used by the code, and wrong: it
+  adds a value equation to a derivative equation, so the stencil has a pole
+  at h = 1.
 * [cauchyBC4thOrderDerivative.ipynb](cauchyBC4thOrderDerivative.ipynb) -
   Derivation of the Cauchy boundary condition from the fourth degree
   polynomial through the value, the derivative and three inner points. The
