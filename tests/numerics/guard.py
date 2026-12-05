@@ -8,10 +8,13 @@ streams, so formatting and comments do not count; header guards and every
 lines is ignored), every ``BOUT.inp`` (as options with every value in order, so
 comments, spacing and the spelling of plain decimal numbers do not count),
 every ``pyproject.toml`` without its ``tool.ruff`` and ``tool.mypy`` tables,
-every ``setup.cfg`` without its ``mypy`` sections, and a set of files that are
-compared byte for byte: everything under ``tests/regression/`` and
-``tests/numerics/`` (the harness, its tolerances, the references, the excuse
-list of the convergence orders and the guard itself), the build image, compiler
+every ``setup.cfg`` without its ``mypy`` sections, the Python of the harness
+(every ``.py`` under ``tests/regression/`` and ``tests/numerics/`` and every
+``conftest.py``) as parsed code, so comments, formatting and the spelling of a
+number do not count (docstrings and a ``#!`` line do, and the bytes are parsed
+as Python reads them, coding comment included), and a set of files that are compared byte for byte: every other file
+under ``tests/regression/`` and ``tests/numerics/`` (the references, the excuse
+list of the convergence orders), the build image, compiler
 flags, test runner configuration, everything under ``.github/``, every
 ``.gitattributes``, ``.gitmodules``, grid and data files, compiled modules
 under ``tests/`` and every file a C++ file includes. Lint configuration
@@ -29,6 +32,7 @@ anything changed, else 0.
 """
 
 import argparse
+import ast
 import configparser
 import difflib
 import importlib
@@ -47,7 +51,8 @@ CPP_EXT = r"(cxx|hxx|cpp|hpp|cc|hh|h|c|ixx|ipp|tpp|txx|inl|inc)"
 # includes, or a source that CMake compiles
 CPP_PATTERNS = (re.compile(rf"(.+/)?[^/]+\.{CPP_EXT}", PATH_FLAGS | re.IGNORECASE),)
 INP_PATTERN = re.compile(r"(.+/)?BOUT\.inp", PATH_FLAGS)
-# Every file of these folders, any extension, byte for byte. .github holds the
+# Every file of these folders, any extension, byte for byte, apart from the
+# Python of the harness folders (PY_PATTERNS, matched first). .github holds the
 # workflows, local actions, owners and dependabot. The harness folders hold the scripts
 # and their tolerances, the references, the excuse list of the convergence
 # orders (known-orders.json), the guard itself, and any file that shadows an
@@ -56,6 +61,13 @@ WHOLE_PATTERNS = (
     re.compile(r"\.github/.+", PATH_FLAGS),
     re.compile(r"tests/regression/.+", PATH_FLAGS),
     re.compile(r"tests/numerics/.+", PATH_FLAGS),
+)
+# The Python of the harness, compared as parsed code. Any other file of the
+# harness folders is compared byte for byte (WHOLE_PATTERNS)
+PY_PATTERNS = (
+    re.compile(r"tests/regression/.+\.py", PATH_FLAGS),
+    re.compile(r"tests/numerics/.+\.py", PATH_FLAGS),
+    re.compile(r"(.+/)?conftest\.py", PATH_FLAGS),
 )
 # Compared without the settings of the lint and type tools only
 TOML_PATTERN = re.compile(r"(.+/)?pyproject\.toml", PATH_FLAGS)
@@ -67,7 +79,7 @@ RAW_PATTERNS = (
     re.compile(r"(.+/)?CMakeLists\.txt", PATH_FLAGS),
     re.compile(r".+\.cmake", PATH_FLAGS),
     # What pytest reads
-    re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)", PATH_FLAGS),
+    re.compile(r"(.+/)?(pytest\.ini|tox\.ini)", PATH_FLAGS),
     # What git rewrites (line endings, encodings) or fetches at checkout
     re.compile(r"(.+/)?\.gitattributes", PATH_FLAGS),
     re.compile(r"(.+/)?\.gitmodules", PATH_FLAGS),
@@ -78,6 +90,7 @@ RAW_PATTERNS = (
 )
 # The first that matches classifies a path
 KINDS = (
+    ("py", PY_PATTERNS),
     ("raw", WHOLE_PATTERNS),
     ("cpp", CPP_PATTERNS),
     ("inp", (INP_PATTERN,)),
@@ -642,6 +655,54 @@ def compare_raw(old: str, new: str) -> List[str]:
     return [f"content changed ({sizes})"] + ["    " + x[:160] for x in first]
 
 
+def python_code(text: str) -> Optional[str]:
+    """Parse Python as the interpreter reads it and dump the syntax tree.
+
+    Parameters
+    ----------
+    text : str
+        Content of the file, undecodable bytes kept as escapes.
+
+    Returns
+    -------
+    str or None
+        The ``#!`` line, if any, and the syntax tree without comments,
+        formatting and positions; docstrings stay, since code can read them.
+        ``None`` if the file does not parse, so the caller compares bytes.
+    """
+    # The bytes, not the text: the interpreter honours a coding comment
+    data = text.encode("utf-8", "surrogateescape")
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError):
+        return None
+    # The interpreter line chooses what runs a script started directly
+    shebang = text.split("\n", 1)[0] if text.startswith("#!") else ""
+    return shebang + "\n" + ast.dump(tree, include_attributes=False)
+
+
+def compare_python(old: str, new: str) -> List[str]:
+    """Compare two Python files as parsed code.
+
+    Parameters
+    ----------
+    old : str
+        Content at the base commit.
+    new : str
+        Content at the head commit.
+
+    Returns
+    -------
+    list
+        The byte comparison if the code differs or either side does not parse,
+        else none.
+    """
+    a, b = python_code(old), python_code(new)
+    if a is not None and a == b:
+        return []
+    return compare_raw(old, new)
+
+
 def lint_free_toml(text: str) -> Optional[Dict[str, Any]]:
     """Parse a ``pyproject.toml`` and drop the settings of the lint tools.
 
@@ -995,7 +1056,7 @@ def kind_of(path: str) -> Optional[str]:
     Returns
     -------
     str or None
-        ``"cpp"``, ``"inp"``, ``"toml"``, ``"cfg"``, ``"raw"`` or ``None`` if
+        ``"py"``, ``"cpp"``, ``"inp"``, ``"toml"``, ``"cfg"``, ``"raw"`` or ``None`` if
         unguarded. A file that C++ includes is guarded too, see ``compare``.
     """
     for kind, patterns in KINDS:
@@ -1074,6 +1135,8 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
                     changes += compare_cpp(old, new)
                 elif kind == "inp":
                     changes += compare_inp(old, new)
+                elif kind == "py":
+                    changes += compare_python(old, new)
                 elif kind == "toml":
                     changes += compare_toml(old, new)
                 elif kind == "cfg":

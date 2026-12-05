@@ -49,10 +49,14 @@ runs.
     keys and lines without `=` all count), every `pyproject.toml` without its
     `tool.ruff` and `tool.mypy` tables and every `setup.cfg` without its
     `mypy` sections (parsed; a file that does not parse is compared byte for
-    byte), and byte for byte everything under `tests/regression/` and
-    `tests/numerics/` (scripts, tolerances, references, `known-orders.json`),
+    byte), the Python under `tests/regression/` and `tests/numerics/` and every
+    `conftest.py` as parsed code (comments, formatting and number spelling
+    ignored; docstrings and a `#!` line count; the bytes are parsed as Python
+    reads them, coding comment included; a file that does not parse is
+    compared byte for byte), and byte for byte every
+    other file there (references, `known-orders.json`),
     `docker/Dockerfile.bout5`, every `CMakeLists.txt` and `.cmake`, everything
-    under `.github/`, every `pytest.ini`, `tox.ini`, `conftest.py` and
+    under `.github/`, every `pytest.ini`, `tox.ini` and
     `.gitattributes`, `.gitmodules`, grid and data files (`.nc`, `.h5`,
     `.hdf5`, `.grd`, `.dat`, `.npy`, `.npz`), compiled modules (`.pyc`, `.so`,
     `.pyd`) under `tests/`, every file a C++ file includes (directly or not),

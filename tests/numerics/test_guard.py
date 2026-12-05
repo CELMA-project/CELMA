@@ -1083,6 +1083,30 @@ PASSING: Dict[str, Callable[[Read], Edits]] = {
         "MES/polAvg/calculations/exactSolutions.ipynb": "{}\n",
         "celma/notes.txt": "edited, still included nowhere\n",
     },
+    # The harness is compared as parsed Python: comments, formatting and the
+    # spelling of a number do not count
+    "harness comment edited": lambda r: {REGRESSION: "# a comment\n" + r(REGRESSION)},
+    "same tolerance spelled otherwise": lambda r: {
+        REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1e-06")
+    },
+    "approval comment added": lambda r: {
+        "tests/numerics/approval.py": r("tests/numerics/approval.py") + "# x\n"
+    },
+    "harness reformatted": lambda r: {
+        REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = (\n    1.0e-6\n)")
+    },
+    "pull request 62, pylint pragmas removed": lambda r: {
+        path: replaced(
+            r(path),
+            "from netCDF4 import Dataset  # pylint: disable=no-name-in-module",
+            "from netCDF4 import Dataset",
+        )
+        for path in (
+            "tests/regression/mes.py",
+            REGRESSION,
+            "tests/numerics/fingerprint.py",
+        )
+    },
     # A 8: C++ reformatted only
     "C++ reformatted": lambda r: {
         CPP_REFORMAT: "// a comment\n" + r(CPP_REFORMAT).replace("(", " ( ", 5)
@@ -1359,12 +1383,6 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         ["tests/numerics/guard.py"],
     ),
-    "approval": (
-        lambda r: {
-            "tests/numerics/approval.py": r("tests/numerics/approval.py") + "# x\n"
-        },
-        ["tests/numerics/approval.py"],
-    ),
     "guard workflow": (
         lambda r: {
             ".github/workflows/numerics-guard.yml": r(
@@ -1389,16 +1407,42 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         [REGRESSION],
     ),
-    # B 5 and 6, now failing (rule 4: byte for byte, no AST comparison)
-    "harness comment edited": (
-        lambda r: {REGRESSION: "# a comment\n" + r(REGRESSION)},
+    "approval": (
+        lambda r: {
+            "tests/numerics/approval.py": r("tests/numerics/approval.py") + "X = 1\n"
+        },
+        ["tests/numerics/approval.py"],
+    ),
+    # Python decodes the file by its coding comment: a comment that changes
+    # the decoding changes the code
+    "coding comment that changes the decoding": (
+        lambda r: {REGRESSION: "# -*- coding: latin-1 -*-\n" + r(REGRESSION)},
         [REGRESSION],
     ),
-    "same tolerance spelled otherwise": (
+    # Code can read a docstring, from the file or from another one
+    "harness docstring edited": (
         lambda r: {
-            REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1e-06")
+            "tests/regression/mes.py": replaced(
+                r("tests/regression/mes.py"),
+                '"""Operator errors of',
+                '"""The operator errors of',
+            )
         },
+        ["tests/regression/mes.py"],
+    ),
+    "interpreter line of a harness script": (
+        lambda r: {REGRESSION: "#!/usr/bin/env -S python3 -O\n" + r(REGRESSION)},
         [REGRESSION],
+    ),
+    "guard docstring edited": (
+        lambda r: {
+            "tests/numerics/guard.py": replaced(
+                r("tests/numerics/guard.py"),
+                "Guard that reports every semantic change",
+                "Guard that reports a semantic change",
+            )
+        },
+        ["tests/numerics/guard.py"],
     ),
     "harness that does not parse": (
         lambda r: {REGRESSION: r(REGRESSION) + "def (:\n"},
@@ -1578,6 +1622,9 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
 
 # Cases that need more in the base than the shared one has
 FAILING_BASE: Dict[str, Callable[[Read], Edits]] = {
+    "coding comment that changes the decoding": lambda r: {
+        REGRESSION: r(REGRESSION) + 'LABEL = "\u00e9"\n'
+    },
     "pytest key moved into ruff": lambda r: {
         "pyproject.toml": r("pyproject.toml") + PYTEST_Q
     },
