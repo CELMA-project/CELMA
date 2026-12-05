@@ -21,3 +21,10 @@ Conclusion:
 ===========
 Looks like gives expected convergence
 Note also that the absolute values of the errors varies a lot
+
+Update 2026-12:
+===============
+- The order 1 of gaussianWSinAndParabola came from a leftover sin^2 profile
+  in the exact uEPar: the boundary condition has no profile. With it removed
+  (pull request 54) both solutions converge at order 3.8 to 3.9 in CI
+  (ny 32, 64, 128).

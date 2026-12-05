@@ -44,3 +44,6 @@ Update 2026-11:
   so the axis boundary condition, f(-rho, theta) = f(rho, theta + pi), set
   wrong ghost cells. With f even in rho (simpleX) and going as rho^2 with an
   even envelope (properZModified) both converge at order 2.
+- gaussian and gaussianWSinAndParabola stay at order 1, an expected property
+  (tests/regression/known-orders.json).
+- properZ has a driver but no BOUT.inp, so CI does not run it.

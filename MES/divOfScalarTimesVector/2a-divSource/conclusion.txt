@@ -26,3 +26,14 @@ Conclusion:
 ===========
 Unsure why divergence on twoNormalGaussians
 Other than that: Expected convergence :D
+
+Update 2026-12:
+===============
+- After the port to BOUT++ 5 the cases crashed because they did not create
+  ownOp; pull request 56 fixed that. CI, ny 32, 64, 128:
+  + twoGaussians: order 2.0
+  + twoGaussiansSwapped: order 1.0
+  + twoNormalGaussians: order 1.0, no divergence
+- Order 1 is an expected property: the (f/J) DDX(g) term multiplies the
+  second order error next to the axis by 1/J, and f is nonzero at the axis
+  in these two solutions. See tests/regression/known-orders.json.
