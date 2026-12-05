@@ -17,3 +17,9 @@ Results:
 Conclusion:
 ===========
 Unsure why properZ diverges...
+
+Update 2026-12:
+===============
+- In CI, at the three resolutions of tests/regression/mes.py, all three solutions converge at order 2.0, properZ
+  included (1.9 and 2.0). The divergence above was not seen again; its cause
+  was not identified.
