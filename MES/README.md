@@ -46,7 +46,8 @@ runs and are not rechecked by the continuous integration.
       the parallel electron velocity sheath condition. Converges.
       Solutions: `gaussianWSinAndParabola`, `noYDepInProf`.
   * [3-cauchyBC](boundaries/3-cauchyBC/conclusion.txt):
-      the Cauchy boundary condition. Only first order in every trial.
+      the Cauchy boundary condition. Fourth order (4.5 to 4.9) on the
+      Cauchy ghost alone.
       Solutions: `gaussianWSinAndParabola`, `noXDepInFunc`.
   * [4-jParSheath](boundaries/4-jParSheath/conclusion.txt):
       the parallel current sheath condition. Converges.

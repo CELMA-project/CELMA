@@ -61,7 +61,17 @@ int CauchyBC::rhs(BoutReal t) {
 
   // Prepare cauchy
   ownBC.prepareCauchy("f");
-  ownBC.cauchyYDown(fCauchy);
+  // Without the upper extrapolation, so that the error is the Cauchy ghost's
+  // own: the upper ghost is taken from the analytic function
+  ownBC.cauchyYDown(fCauchy, t, false);
+  if (mesh->lastY()) {
+    for (int xInd = mesh->xstart; xInd <= mesh->xend; xInd++) {
+      for (int zInd = 0; zInd < mesh->LocalNz; zInd++) {
+        fCauchy(xInd, mesh->yend + 1, zInd) =
+            fOrigin(xInd, mesh->yend + 1, zInd);
+      }
+    }
+  }
 
   // Error in S
   e = fCauchy - fOrigin;

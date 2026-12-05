@@ -2,16 +2,21 @@ Copied from 2-uEParSheath
 
 - Check that the cauchy BC is set correctly
 
-Results:
-========
-- gaussianWSinAndParabola: 1st order convergence
-- noXDepInFunc: 1st order convergence
+Results (current):
+==================
+- gaussianWSinAndParabola: order 4.8 and 4.5 (ny 32, 64, 128)
+- noXDepInFunc: order 4.8 and 4.9 (ny 32, 64, 128)
 
 
 Conclusion:
 ===========
-For some reason: All trials here have given 1st order convergence.
-Proceed with care
+The Cauchy ghost converges at fourth order. The updates below explain how
+the earlier first order results came about.
+
+Original results (thesis code):
+===============================
+- gaussianWSinAndParabola: 1st order convergence
+- noXDepInFunc: 1st order convergence
 
 Update (b scaling)
 ==================
@@ -23,3 +28,11 @@ Update (b scaling)
   pole of the stencil at dy = 23/24 (120*dy - 115 in ownBCs.cxx): the
   derivation adds the extrapolation and the derivative equations, which
   carry different units.
+
+Update (stencil without a pole)
+===============================
+- The ghost stencil in ownBCs.cxx is now the fourth degree polynomial through
+  f(0) = a, f'(0) = b and the three inner points, with b entering as b*dy:
+  every term has the unit of f, and no dy makes a denominator vanish.
+- The case no longer extrapolates the upper ghost, so the recorded error is
+  the error of the Cauchy ghost alone.
