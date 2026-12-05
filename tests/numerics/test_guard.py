@@ -1083,21 +1083,14 @@ PASSING: Dict[str, Callable[[Read], Edits]] = {
         "MES/polAvg/calculations/exactSolutions.ipynb": "{}\n",
         "celma/notes.txt": "edited, still included nowhere\n",
     },
-    # The harness is compared as parsed Python: comments, formatting, the
-    # spelling of a number and docstrings do not count
+    # The harness is compared as parsed Python: comments, formatting and the
+    # spelling of a number do not count
     "harness comment edited": lambda r: {REGRESSION: "# a comment\n" + r(REGRESSION)},
     "same tolerance spelled otherwise": lambda r: {
         REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1e-06")
     },
     "approval comment added": lambda r: {
         "tests/numerics/approval.py": r("tests/numerics/approval.py") + "# x\n"
-    },
-    "harness docstring edited": lambda r: {
-        "tests/regression/mes.py": replaced(
-            r("tests/regression/mes.py"),
-            '"""Operator errors of',
-            '"""The operator errors of',
-        )
     },
     "harness reformatted": lambda r: {
         REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = (\n    1.0e-6\n)")
@@ -1426,8 +1419,22 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         lambda r: {REGRESSION: "# -*- coding: latin-1 -*-\n" + r(REGRESSION)},
         [REGRESSION],
     ),
-    # A file that reads its own docstring keeps it in the comparison
-    "docstring of a file that reads __doc__": (
+    # Code can read a docstring, from the file or from another one
+    "harness docstring edited": (
+        lambda r: {
+            "tests/regression/mes.py": replaced(
+                r("tests/regression/mes.py"),
+                '"""Operator errors of',
+                '"""The operator errors of',
+            )
+        },
+        ["tests/regression/mes.py"],
+    ),
+    "interpreter line of a harness script": (
+        lambda r: {REGRESSION: "#!/usr/bin/env -S python3 -O\n" + r(REGRESSION)},
+        [REGRESSION],
+    ),
+    "guard docstring edited": (
         lambda r: {
             "tests/numerics/guard.py": replaced(
                 r("tests/numerics/guard.py"),

@@ -50,10 +50,10 @@ runs.
     `tool.ruff` and `tool.mypy` tables and every `setup.cfg` without its
     `mypy` sections (parsed; a file that does not parse is compared byte for
     byte), the Python under `tests/regression/` and `tests/numerics/` and every
-    `conftest.py` as parsed code (comments, formatting, number spelling and
-    docstrings ignored; a file that names `__doc__` keeps its docstrings; the
-    bytes are parsed as Python reads them, coding comment included; a file
-    that does not parse is compared byte for byte), and byte for byte every
+    `conftest.py` as parsed code (comments, formatting and number spelling
+    ignored; docstrings and a `#!` line count; the bytes are parsed as Python
+    reads them, coding comment included; a file that does not parse is
+    compared byte for byte), and byte for byte every
     other file there (references, `known-orders.json`),
     `docker/Dockerfile.bout5`, every `CMakeLists.txt` and `.cmake`, everything
     under `.github/`, every `pytest.ini`, `tox.ini` and

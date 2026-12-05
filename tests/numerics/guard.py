@@ -10,10 +10,9 @@ comments, spacing and the spelling of plain decimal numbers do not count),
 every ``pyproject.toml`` without its ``tool.ruff`` and ``tool.mypy`` tables,
 every ``setup.cfg`` without its ``mypy`` sections, the Python of the harness
 (every ``.py`` under ``tests/regression/`` and ``tests/numerics/`` and every
-``conftest.py``) as parsed code, so comments, formatting, the spelling of a
-number and docstrings do not count (a file that names ``__doc__`` keeps its
-docstrings, and the bytes are parsed as Python reads them, coding comment
-included), and a set of files that are compared byte for byte: every other file
+``conftest.py``) as parsed code, so comments, formatting and the spelling of a
+number do not count (docstrings and a ``#!`` line do, and the bytes are parsed
+as Python reads them, coding comment included), and a set of files that are compared byte for byte: every other file
 under ``tests/regression/`` and ``tests/numerics/`` (the references, the excuse
 list of the convergence orders), the build image, compiler
 flags, test runner configuration, everything under ``.github/``, every
@@ -667,9 +666,9 @@ def python_code(text: str) -> Optional[str]:
     Returns
     -------
     str or None
-        The syntax tree without comments, formatting and positions, and without
-        docstrings unless the file names ``__doc__``; ``None`` if the file does
-        not parse, so the caller compares bytes.
+        The ``#!`` line, if any, and the syntax tree without comments,
+        formatting and positions; docstrings stay, since code can read them.
+        ``None`` if the file does not parse, so the caller compares bytes.
     """
     # The bytes, not the text: the interpreter honours a coding comment
     data = text.encode("utf-8", "surrogateescape")
@@ -677,20 +676,9 @@ def python_code(text: str) -> Optional[str]:
         tree = ast.parse(data)
     except (SyntaxError, ValueError):
         return None
-    if "__doc__" not in text:
-        for node in ast.walk(tree):
-            if isinstance(
-                node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-            ):
-                body = node.body
-                if (
-                    body
-                    and isinstance(body[0], ast.Expr)
-                    and isinstance(body[0].value, ast.Constant)
-                    and isinstance(body[0].value.value, str)
-                ):
-                    del body[0]
-    return ast.dump(tree, include_attributes=False)
+    # The interpreter line chooses what runs a script started directly
+    shebang = text.split("\n", 1)[0] if text.startswith("#!") else ""
+    return shebang + "\n" + ast.dump(tree, include_attributes=False)
 
 
 def compare_python(old: str, new: str) -> List[str]:
