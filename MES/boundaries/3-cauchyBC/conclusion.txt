@@ -2,10 +2,10 @@ Copied from 2-uEParSheath
 
 - Check that the cauchy BC is set correctly
 
-Results (current):
-==================
-- gaussianWSinAndParabola: order 4.8 and 4.5 (ny 32, 64, 128)
-- noXDepInFunc: order 4.8 and 4.9 (ny 32, 64, 128)
+Results (current, the three resolutions of tests/regression/mes.py):
+====================================================================
+- gaussianWSinAndParabola: order 4.8 and 4.5
+- noXDepInFunc: order 4.8 and 4.9
 
 
 Conclusion:
