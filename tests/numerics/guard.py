@@ -45,7 +45,8 @@ is checked out or executed.
 Run as ``python3 tests/numerics/guard.py BASE HEAD``. The exit code is 1 if
 anything changed, else 0. The summary says whether the numerics changed, or only
 the checks of them (``.github/``, the harness folders, pytest and tox settings,
-``conftest.py``), or both.
+``conftest.py``, and a ``pyproject.toml`` or ``setup.cfg`` in which only the
+pytest settings differ), or both.
 """
 
 import argparse
@@ -91,6 +92,7 @@ PY_PATTERNS = (
 TOML_PATTERN = re.compile(r"(.+/)?pyproject\.toml", PATH_FLAGS)
 CFG_PATTERN = re.compile(r"(.+/)?setup\.cfg", PATH_FLAGS)
 LINT_TOOLS = ("ruff", "mypy")
+PYTEST_SECTIONS = ("tool:pytest", "pytest")
 DATA_EXT = r"(nc|h5|hdf5|grd|dat|npy|npz)"
 RAW_PATTERNS = (
     re.compile(r"docker/Dockerfile\.bout5", PATH_FLAGS),
@@ -1138,7 +1140,13 @@ def typed(value: Any) -> Any:
     return (type(value).__name__, repr(value))
 
 
-def compare_toml(old: str, new: str) -> List[str]:
+class Changes(List[str]):
+    """Lines that describe a change, with whether only pytest settings differ."""
+
+    checks = False
+
+
+def compare_toml(old: str, new: str) -> Changes:
     """Compare two ``pyproject.toml`` files without the lint tool settings.
 
     Parameters
@@ -1156,13 +1164,16 @@ def compare_toml(old: str, new: str) -> List[str]:
     """
     a, b = lint_free_toml(old), lint_free_toml(new)
     if a is None or b is None:
-        return compare_raw(old, new)
+        return Changes(compare_raw(old, new))
     a, b = typed(a), typed(b)
     if a == b:
-        return []
+        return Changes()
     changed = []
     for key in sorted(set(a) | set(b)):
         x, y = a.get(key), b.get(key)
+        if key == "tool":
+            # No lint table left can make the whole table absent on one side
+            x, y = x or {}, y or {}
         if key == "tool" and isinstance(x, dict) and isinstance(y, dict):
             changed += [
                 f"tool.{name}"
@@ -1171,7 +1182,9 @@ def compare_toml(old: str, new: str) -> List[str]:
             ]
         elif x != y:
             changed.append(key)
-    return [f"settings changed: {', '.join(changed) or 'values'}"]
+    lines = Changes([f"settings changed: {', '.join(changed) or 'values'}"])
+    lines.checks = changed == ["tool.pytest"]
+    return lines
 
 
 class CaseConfig(configparser.ConfigParser):
@@ -1238,7 +1251,7 @@ def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
     }
 
 
-def compare_cfg(old: str, new: str) -> List[str]:
+def compare_cfg(old: str, new: str) -> Changes:
     """Compare two ``setup.cfg`` files without the mypy sections.
 
     Parameters
@@ -1256,9 +1269,11 @@ def compare_cfg(old: str, new: str) -> List[str]:
     """
     a, b = lint_free_cfg(old), lint_free_cfg(new)
     if a is None or b is None:
-        return compare_raw(old, new)
+        return Changes(compare_raw(old, new))
     changed = [x for x in sorted(set(a) | set(b)) if a.get(x) != b.get(x)]
-    return [f"sections changed: {', '.join(changed)}"] if changed else []
+    lines = Changes([f"sections changed: {', '.join(changed)}"] if changed else [])
+    lines.checks = bool(changed) and all(x in PYTEST_SECTIONS for x in changed)
+    return lines
 
 
 def blob_text(repo: Path, blob: str) -> str:
@@ -1448,7 +1463,7 @@ def kind_of(path: str) -> Optional[str]:
     return None
 
 
-def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
+def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
     """Find every semantic change in the guarded content between two commits.
 
     Parameters
@@ -1488,7 +1503,7 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
     )
     # A file a C++ file includes is part of the code whatever its extension
     included = include_closure(old_tree, read) | include_closure(new_tree, read)
-    report: Dict[str, List[str]] = {}
+    report: Dict[str, Changes] = {}
     for path in sorted(set(old_tree) | set(new_tree)):
         kind = kind_of(path)
         if path in included and kind != "cpp":
@@ -1497,13 +1512,13 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
             continue
         old_mode, old_blob = old_tree.get(path, ("", ""))
         new_mode, new_blob = new_tree.get(path, ("", ""))
-        changes: List[str] = []
+        changes = Changes()
         if path not in new_tree:
-            changes = ["file deleted"]
+            changes = Changes(["file deleted"])
         elif path not in old_tree:
             # A new file in guarded scope is a change too: a new local header can
             # shadow an include, a new input or workflow changes what runs
-            changes = ["file added"]
+            changes = Changes(["file added"])
         else:
             if old_mode != new_mode:
                 changes.append(f"file mode {old_mode} -> {new_mode}")
@@ -1521,9 +1536,13 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
                 elif kind == "py":
                     changes += compare_python(old, new)
                 elif kind == "toml":
-                    changes += compare_toml(old, new)
+                    found = compare_toml(old, new)
+                    changes += found
+                    changes.checks = found.checks and len(changes) == len(found)
                 elif kind == "cfg":
-                    changes += compare_cfg(old, new)
+                    found = compare_cfg(old, new)
+                    changes += found
+                    changes.checks = found.checks and len(changes) == len(found)
                 else:
                     changes += compare_raw(old, new)
         if changes:
@@ -1551,21 +1570,25 @@ def printable(text: str) -> str:
     )
 
 
-def is_check(path: str) -> bool:
+def is_check(path: str, changes: Changes) -> bool:
     """Tell whether a guarded path checks the numerics instead of computing them.
 
     Parameters
     ----------
     path : str
         Guarded path in the repository.
+    changes : Changes
+        What changed in it.
 
     Returns
     -------
     bool
         True for the workflows and other files of ``.github/``, the harness
-        folders, pytest and tox settings and any ``conftest.py``.
+        folders, pytest and tox settings, any ``conftest.py``, and a
+        ``pyproject.toml`` or ``setup.cfg`` in which only pytest settings
+        differ.
     """
-    return any(p.fullmatch(path) for p in CHECK_PATTERNS)
+    return changes.checks or any(p.fullmatch(path) for p in CHECK_PATTERNS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1591,7 +1614,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(printable(path))
         for change in changes:
             print(f"  {printable(change)}")
-    checks = sum(is_check(path) for path in report)
+    checks = sum(is_check(path, changes) for path, changes in report.items())
     if report:
         print()
         if len(report) > checks:

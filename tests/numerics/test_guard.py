@@ -2160,3 +2160,49 @@ def test_a_dunder_from_typing_added_to_a_harness_script_fails(scope_repo, path):
     for name in ("__name__", "__file__", "__doc__"):
         head = build(repo, base, {path: f"from typing import {name}\n" + text})
         assert run_guard(repo, base, head) == (1, [path])
+
+
+PYTEST_TABLE = '\n[tool.pytest.ini_options]\naddopts = "-q"\n'
+DEPENDENCY = '\n[project]\ndependencies = ["numpy"]\n'
+PYTEST_CFG = "\n[tool:pytest]\naddopts = -q\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "edit", "line"),
+    [
+        ("pyproject.toml", PYTEST_TABLE, "checks"),
+        ("pyproject.toml", PYTEST_TABLE + DEPENDENCY, "numerics"),
+        ("pyproject.toml", DEPENDENCY, "numerics"),
+        ("pyproject.toml", "\n[tool.setuptools]\npackages = []\n", "numerics"),
+        ("pyproject.toml", PYTEST_TABLE + "\n[tool.setuptools]\nx = 1\n", "numerics"),
+        ("pyproject.toml", "def (:\n", "numerics"),
+        ("setup.cfg", PYTEST_CFG, "checks"),
+        ("setup.cfg", "\n[pytest]\naddopts = -q\n", "checks"),
+        ("setup.cfg", PYTEST_CFG + "\n[metadata]\nname = x\n", "numerics"),
+        ("setup.cfg", "\n[options]\ninstall_requires = numpy\n", "numerics"),
+        ("setup.cfg", "\n[tool:pytest] x\naddopts = -q\n", "numerics"),
+    ],
+)
+def test_pytest_settings_are_checks_and_the_rest_of_a_config_is_numerics(
+    scope_repo, capsys, path, edit, line
+):
+    """Only pytest settings are classified as checks; the exit code stays 1."""
+    repo, base = scope_repo
+    head = build(repo, base, {path: reader(repo, base)(path) + edit})
+    code, out = summary(repo, base, head, capsys)
+    assert code == 1
+    assert (NUMERICS_LINE.format(1) in out) is (line == "numerics")
+    assert (CHECKS_LINE.format(1) in out) is (line == "checks")
+
+
+def test_a_pytest_only_config_change_next_to_a_numerics_change(scope_repo, capsys):
+    """Each file is counted on its own side of the split."""
+    repo, base = scope_repo
+    read = reader(repo, base)
+    edits = {
+        "pyproject.toml": read("pyproject.toml") + PYTEST_TABLE,
+        "CMakeLists.txt": read("CMakeLists.txt") + "add_compile_options(-O3)\n",
+    }
+    code, out = summary(repo, base, build(repo, base, edits), capsys)
+    assert code == 1
+    assert NUMERICS_LINE.format(1) in out and CHECKS_LINE.format(1) in out
