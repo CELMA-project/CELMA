@@ -49,21 +49,39 @@ runs.
     keys and lines without `=` all count), every `pyproject.toml` without its
     `tool.ruff` and `tool.mypy` tables and every `setup.cfg` without its
     `mypy` sections (parsed; a file that does not parse is compared byte for
-    byte), and byte for byte everything under `tests/regression/` and
-    `tests/numerics/` (scripts, tolerances, references, `known-orders.json`),
+    byte), the Python under `tests/regression/` and `tests/numerics/` and every
+    `conftest.py` as parsed code (comments, formatting, number spelling,
+    and nothing else but a closed list: annotations of functions that only
+    name types, the annotation of a local with a value, the type of a bare
+    local annotation, a plain `typing` import of a name from a fixed list that
+    only removed annotations use, and, in a file that never reads `__doc__` or
+    `getdoc`, docstrings and bare strings; annotations of a module or a class,
+    any other import, a dunder and a `#!` line count; the
+    bytes are parsed as Python reads them, coding comment included; a file
+    that does not parse is compared byte for byte),
+    and byte for byte every other file there (references, `known-orders.json`),
     `docker/Dockerfile.bout5`, every `CMakeLists.txt` and `.cmake`, everything
-    under `.github/`, every `pytest.ini`, `tox.ini`, `conftest.py` and
+    under `.github/` (except `workflows/lint.yml` and `dependabot.yml`), every
+    `pytest.ini`, `tox.ini` and
     `.gitattributes`, `.gitmodules`, grid and data files (`.nc`, `.h5`,
     `.hdf5`, `.grd`, `.dat`, `.npy`, `.npz`), compiled modules (`.pyc`, `.so`,
     `.pyd`) under `tests/`, every file a C++ file includes (directly or not),
     and any change of the file mode or a symlink on guarded paths. Lint
     configuration (`.pre-commit-config.yaml`, `.clang-format`, ruff and mypy
-    settings) is not guarded. Modified, deleted or added guarded content is a
-    change (a new local header can shadow an include). It exits 1 on a change.
+    settings), the lint workflow and the unit tests of the guard
+    (`tests/numerics/test_*.py`, `tests/regression/test_*.py`) are not guarded:
+    nothing that computes or compares numbers runs them. Modified, deleted or
+    added guarded content is a change (a new local header can shadow an
+    include). It exits 1 on a change and prints `Numerics changed in N file(s)`
+    for the files that compute the numbers and `The checks of the numerics
+    changed in M file(s)` for the files that check them (`.github/`, the
+    harness folders, pytest and tox settings, `conftest.py`, and a
+    `pyproject.toml` or `setup.cfg` in which only the pytest settings differ).
   * `test_guard.py` proves the guard on the history: it fails on the commit that
     moved `[ddz]` to `[mesh:ddz]`, passes on a clang-format commit (and on the
     C++ of the first one) and fails on a synthetic boundary condition and
-    stencil change. The `Lint` workflow runs it with the full history
+    stencil change, and replays the merged pull requests #44 to #61 with the
+    verdict each must get. The `Lint` workflow runs it with the full history
     (`python3 -m pytest tests/numerics/test_guard.py`).
 
   The workflow [numerics-guard.yml](../.github/workflows/numerics-guard.yml)
@@ -87,6 +105,6 @@ runs.
   counts as the same when the fork point with the head is the same or a
   descendant of the approved one (a branch that moved on).
   `approval.py` holds the decisions and `test_guard.py` tests them. Every file
-  under `.github/workflows/` is guarded too. The label is a maintainer's consent
-  for that specific change, see
+  under `.github/workflows/` except `lint.yml` is guarded too. The label is a
+  maintainer's consent for that specific change, see
   [AGENTS.md](../AGENTS.md#numerics-need-a-maintainers-consent).

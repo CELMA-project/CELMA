@@ -8,16 +8,34 @@ streams, so formatting and comments do not count; header guards and every
 lines is ignored), every ``BOUT.inp`` (as options with every value in order, so
 comments, spacing and the spelling of plain decimal numbers do not count),
 every ``pyproject.toml`` without its ``tool.ruff`` and ``tool.mypy`` tables,
-every ``setup.cfg`` without its ``mypy`` sections, and a set of files that are
-compared byte for byte: everything under ``tests/regression/`` and
-``tests/numerics/`` (the harness, its tolerances, the references, the excuse
-list of the convergence orders and the guard itself), the build image, compiler
+every ``setup.cfg`` without its ``mypy`` sections, the Python of the harness
+(every ``.py`` under ``tests/regression/`` and ``tests/numerics/`` and every
+``conftest.py``) as parsed code, so comments, formatting and the spelling of a
+number do not count. Nothing else is left out, by a closed list (``inert``):
+the annotations of a function that only name types (a call, a lambda or any
+other code in one counts, as Python runs it when it defines the function), the
+annotation of a local variable with a value, the type of a bare local
+annotation (the annotation itself counts: it makes the name local), an import
+without an alias of a name from ``TYPING_NAMES`` (or ``import typing``) that
+nothing but a removed annotation uses or binds (any other name, a dunder and a
+name that runs count) and, in a file that never reads ``__doc__`` or
+``getdoc``, the docstrings and every bare string (an import before a docstring
+that is kept counts). Annotations of a module or a class count: a dataclass
+field depends on them. A ``#!`` line counts, and the bytes
+are parsed as Python reads them, coding comment included), and a set of files
+that are compared byte for byte: every other file
+under ``tests/regression/`` and ``tests/numerics/`` (the references, the excuse
+list of the convergence orders), the build image, compiler
 flags, test runner configuration, everything under ``.github/``, every
 ``.gitattributes``, ``.gitmodules``, grid and data files, compiled modules
 under ``tests/`` and every file a C++ file includes. Lint configuration
 (``.pre-commit-config.yaml``, ``.clang-format``, the lint and type settings) is
 not guarded: nothing that computes or checks the numbers runs it, and what a
-hook writes lands in files the guard compares on their own.
+hook writes lands in files the guard compares on their own. Neither are
+``.github/workflows/lint.yml``, ``.github/dependabot.yml`` and the unit tests
+of the guard (``test_*.py`` in ``tests/numerics/`` and ``tests/regression/``):
+nothing that computes or compares numbers runs them, and the guard always runs
+the base branch's copy.
 
 Modified, deleted or added guarded content is a change, and so is a changed
 file mode or symlink.
@@ -25,10 +43,14 @@ The files are read from the git object store only, so nothing of either commit
 is checked out or executed.
 
 Run as ``python3 tests/numerics/guard.py BASE HEAD``. The exit code is 1 if
-anything changed, else 0.
+anything changed, else 0. The summary says whether the numerics changed, or only
+the checks of them (``.github/``, the harness folders, pytest and tox settings,
+``conftest.py``, and a ``pyproject.toml`` or ``setup.cfg`` in which only the
+pytest settings differ), or both.
 """
 
 import argparse
+import ast
 import configparser
 import difflib
 import importlib
@@ -47,7 +69,9 @@ CPP_EXT = r"(cxx|hxx|cpp|hpp|cc|hh|h|c|ixx|ipp|tpp|txx|inl|inc)"
 # includes, or a source that CMake compiles
 CPP_PATTERNS = (re.compile(rf"(.+/)?[^/]+\.{CPP_EXT}", PATH_FLAGS | re.IGNORECASE),)
 INP_PATTERN = re.compile(r"(.+/)?BOUT\.inp", PATH_FLAGS)
-# Every file of these folders, any extension, byte for byte. .github holds the
+# Every file of these folders, any extension, byte for byte, apart from the
+# Python of the harness folders (PY_PATTERNS, matched first) and the files that
+# UNGUARDED_PATTERNS excludes. .github holds the
 # workflows, local actions, owners and dependabot. The harness folders hold the scripts
 # and their tolerances, the references, the excuse list of the convergence
 # orders (known-orders.json), the guard itself, and any file that shadows an
@@ -57,17 +81,25 @@ WHOLE_PATTERNS = (
     re.compile(r"tests/regression/.+", PATH_FLAGS),
     re.compile(r"tests/numerics/.+", PATH_FLAGS),
 )
+# The Python of the harness, compared as parsed code. Any other file of the
+# harness folders is compared byte for byte (WHOLE_PATTERNS)
+PY_PATTERNS = (
+    re.compile(r"tests/regression/.+\.py", PATH_FLAGS),
+    re.compile(r"tests/numerics/.+\.py", PATH_FLAGS),
+    re.compile(r"(.+/)?conftest\.py", PATH_FLAGS),
+)
 # Compared without the settings of the lint and type tools only
 TOML_PATTERN = re.compile(r"(.+/)?pyproject\.toml", PATH_FLAGS)
 CFG_PATTERN = re.compile(r"(.+/)?setup\.cfg", PATH_FLAGS)
 LINT_TOOLS = ("ruff", "mypy")
+PYTEST_SECTIONS = ("tool:pytest", "pytest")
 DATA_EXT = r"(nc|h5|hdf5|grd|dat|npy|npz)"
 RAW_PATTERNS = (
     re.compile(r"docker/Dockerfile\.bout5", PATH_FLAGS),
     re.compile(r"(.+/)?CMakeLists\.txt", PATH_FLAGS),
     re.compile(r".+\.cmake", PATH_FLAGS),
     # What pytest reads
-    re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)", PATH_FLAGS),
+    re.compile(r"(.+/)?(pytest\.ini|tox\.ini)", PATH_FLAGS),
     # What git rewrites (line endings, encodings) or fetches at checkout
     re.compile(r"(.+/)?\.gitattributes", PATH_FLAGS),
     re.compile(r"(.+/)?\.gitmodules", PATH_FLAGS),
@@ -76,14 +108,31 @@ RAW_PATTERNS = (
     # Compiled modules that shadow an import of a test script
     re.compile(r"tests/(.+/)?[^/]+\.(pyc|so|pyd)", PATH_FLAGS | re.IGNORECASE),
 )
+# Not guarded although a folder above is: the unit tests of the guard and the
+# lint workflow. Nothing that computes or compares numbers runs them, and the
+# workflow always runs the base branch's copy of the guard.
+UNGUARDED_PATTERNS = (
+    re.compile(r"\.github/workflows/lint\.yml", PATH_FLAGS),
+    re.compile(r"\.github/dependabot\.yml", PATH_FLAGS),
+    re.compile(r"tests/(numerics|regression)/test_[^/]*\.py", PATH_FLAGS),
+)
 # The first that matches classifies a path
 KINDS = (
+    ("py", PY_PATTERNS),
     ("raw", WHOLE_PATTERNS),
     ("cpp", CPP_PATTERNS),
     ("inp", (INP_PATTERN,)),
     ("toml", (TOML_PATTERN,)),
     ("cfg", (CFG_PATTERN,)),
     ("raw", RAW_PATTERNS),
+)
+# The guarded files that check the numerics (the guard, the harness, its
+# references, the workflows, what pytest reads); every other guarded file
+# computes them
+CHECK_PATTERNS = (
+    re.compile(r"\.github/.+", PATH_FLAGS),
+    re.compile(r"tests/(regression|numerics)/.+", PATH_FLAGS),
+    re.compile(r"(.+/)?(pytest\.ini|tox\.ini|conftest\.py)", PATH_FLAGS),
 )
 # Git modes of a file whose content is its text; a symlink or a submodule is
 # compared by its object id
@@ -642,6 +691,401 @@ def compare_raw(old: str, new: str) -> List[str]:
     return [f"content changed ({sizes})"] + ["    " + x[:160] for x in first]
 
 
+READERS = ("__doc__", "getdoc")
+BODIES = ("body", "orelse", "finalbody")
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def reads_docstrings(tree: ast.AST) -> bool:
+    """Tell whether code in a syntax tree can read a docstring.
+
+    Parameters
+    ----------
+    tree : ast.AST
+        Parsed file.
+
+    Returns
+    -------
+    bool
+        True if a name, an attribute, a string or an imported name is
+        ``__doc__`` or ``getdoc``.
+    """
+    for node in ast.walk(tree):
+        spelled = (
+            node.id
+            if isinstance(node, ast.Name)
+            else node.attr
+            if isinstance(node, ast.Attribute)
+            else node.name
+            if isinstance(node, ast.alias)
+            else node.value
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            else None
+        )
+        if spelled in READERS:
+            return True
+    return False
+
+
+def is_docstring(node: ast.stmt) -> bool:
+    """Tell whether a statement is a string expression, which a body opens with."""
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def is_pure_type(node: ast.expr, in_slice: bool = False) -> bool:
+    """Tell whether an annotation is a type expression that only names things.
+
+    Python evaluates the annotations of a function when it defines it, so one
+    with a call, a lambda, an assignment expression or a comprehension can run
+    code. What stays is names, attributes of names, constants, subscripts,
+    tuples and lists inside a subscript, and ``|`` of these.
+
+    Parameters
+    ----------
+    node : ast.expr
+        The annotation or a part of it.
+    in_slice : bool
+        Inside the index of a subscript, where tuples and lists are types.
+
+    Returns
+    -------
+    bool
+        True if nothing in the expression can do more than look up names.
+    """
+    pure = False
+    if isinstance(node, ast.Name):
+        pure = True
+    elif isinstance(node, ast.Attribute):
+        pure = is_pure_type(node.value)
+    elif isinstance(node, ast.Constant):
+        pure = node.value is None or node.value is Ellipsis
+        if isinstance(node.value, str):
+            try:
+                pure = is_pure_type(ast.parse(node.value, mode="eval").body)
+            except (SyntaxError, ValueError):
+                pure = False
+    elif isinstance(node, ast.Subscript):
+        pure = is_pure_type(node.value) and is_pure_type(node.slice, True)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        pure = in_slice and all(is_pure_type(x, True) for x in node.elts)
+    elif isinstance(node, ast.BinOp):
+        pure = (
+            isinstance(node.op, ast.BitOr)
+            and is_pure_type(node.left, in_slice)
+            and is_pure_type(node.right, in_slice)
+        )
+    return pure
+
+
+TYPING_NAMES = frozenset(
+    (
+        "Any",
+        "Callable",
+        "Dict",
+        "FrozenSet",
+        "Iterable",
+        "Iterator",
+        "List",
+        "Mapping",
+        "Optional",
+        "Sequence",
+        "Set",
+        "Tuple",
+        "Type",
+        "Union",
+    )
+)
+
+
+def is_typing_import(node: ast.stmt) -> bool:
+    """Tell whether a statement may be removed in whole or in part as an import.
+
+    Parameters
+    ----------
+    node : ast.stmt
+        A statement.
+
+    Returns
+    -------
+    bool
+        True for exactly ``import typing`` and for ``from typing import`` at
+        level 0; a relative import, an alias or a second name in an ``import``
+        make it any other import.
+    """
+    if isinstance(node, ast.Import):
+        alias = node.names[0]
+        return len(node.names) == 1 and alias.name == "typing" and not alias.asname
+    return (
+        isinstance(node, ast.ImportFrom) and node.module == "typing" and not node.level
+    )
+
+
+def mentioned_names(tree: ast.AST) -> Set[str]:
+    """Collect every name that a tree uses or binds.
+
+    Parameters
+    ----------
+    tree : ast.AST
+        Parsed file, without the annotations that are removed.
+
+    Returns
+    -------
+    set
+        Names read or bound as names, arguments, definitions, handlers,
+        patterns, type parameters, ``global`` and ``nonlocal``, and by any
+        import that is not a plain one from ``typing``.
+    """
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        found: List[Any] = []
+        if isinstance(node, ast.Name):
+            found = [node.id]
+        elif isinstance(node, ast.arg):
+            found = [node.arg]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            found = node.names
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            plain = is_typing_import(node)
+            found = [
+                x.asname or x.name.split(".")[0]
+                for x in node.names
+                if x.asname or not plain
+            ]
+        elif not isinstance(node, ast.alias):
+            # Definitions, handlers, patterns and type parameters
+            found = [getattr(node, field, None) for field in ("name", "rest")]
+        names.update(x for x in found if isinstance(x, str))
+    return names
+
+
+class Normalise(ast.NodeTransformer):
+    """Remove from a syntax tree what cannot change what the code computes.
+
+    Nothing goes unless ``inert`` approves it, by a closed list: the pure type
+    annotations of a function, a plain import of names from the list
+    ``TYPING_NAMES`` that nothing but a removed annotation uses, the annotation
+    of a local variable (a bare one stays, with a placeholder, as it makes the
+    name local) and, if asked, docstrings and every bare string. A module or a
+    class keeps its annotated assignments: a dataclass field depends on them.
+
+    Parameters
+    ----------
+    docstrings : bool
+        Drop docstrings too.
+    used : set, optional
+        Names that the tree still uses after the annotations are removed. If
+        absent, the annotations are removed; if given, the imports are.
+    """
+
+    def __init__(self, docstrings: bool, used: Optional[Set[str]] = None) -> None:
+        self.docstrings = docstrings
+        self.used = used
+        self.local = False
+        # Imports before a docstring that is kept: one more statement in front
+        # of it turns ``__doc__`` into None
+        self.first: Set[int] = set()
+
+    def inert(self, node: ast.AST, parent: Optional[ast.stmt] = None) -> bool:
+        """Decide whether removing or rewriting a node leaves the code as it is.
+
+        Parameters
+        ----------
+        node : ast.AST
+            An annotation, an imported name, an annotated assignment or a
+            statement.
+        parent : ast.stmt, optional
+            The import that holds an imported name.
+
+        Returns
+        -------
+        bool
+            True only for the cases the class docstring lists.
+        """
+        if isinstance(node, ast.expr):
+            return is_pure_type(node)
+        if isinstance(node, ast.alias):
+            names = {"typing"} if isinstance(parent, ast.Import) else TYPING_NAMES
+            return bool(
+                parent is not None
+                and is_typing_import(parent)
+                and self.used is not None
+                and not node.asname
+                and node.name in names
+                and node.name not in self.used
+            )
+        if isinstance(node, ast.AnnAssign):
+            return self.local and is_pure_type(node.annotation)
+        return self.docstrings and isinstance(node, ast.Expr) and is_docstring(node)
+
+    def generic_visit(self, node: ast.AST) -> ast.AST:
+        """Visit the children and keep a body from emptying."""
+        scope: Any = node
+        filled = [x for x in BODIES if getattr(scope, x, None)]
+        if (
+            not self.docstrings
+            and isinstance(node, (ast.Module, ast.ClassDef, *FUNCTIONS))
+            and scope.body
+        ):
+            for stmt in scope.body:
+                if not is_typing_import(stmt):
+                    break
+                self.first.add(id(stmt))
+        super().generic_visit(node)
+        for field in filled:
+            if not getattr(scope, field) and not isinstance(node, ast.Module):
+                setattr(scope, field, [ast.Pass()])
+        return node
+
+    def visit_Expr(self, node: ast.Expr) -> Optional[ast.AST]:
+        """Drop a bare string, which does nothing if no code reads docstrings."""
+        return None if self.inert(node) else node
+
+    def visit_function(self, node: Any) -> ast.AST:
+        """Drop the pure annotations of a function and read its body as local."""
+        if self.used is None:
+            args = node.args
+            for arg in (
+                *args.posonlyargs,
+                *args.args,
+                *args.kwonlyargs,
+                args.vararg,
+                args.kwarg,
+            ):
+                if arg is not None and arg.annotation and self.inert(arg.annotation):
+                    arg.annotation = None
+            if node.returns and self.inert(node.returns):
+                node.returns = None
+        outer, self.local = self.local, True
+        try:
+            return self.generic_visit(node)
+        finally:
+            self.local = outer
+
+    visit_FunctionDef = visit_function
+    visit_AsyncFunctionDef = visit_function
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        """Read the body of a class as a class body, even inside a function."""
+        outer, self.local = self.local, False
+        try:
+            return self.generic_visit(node)
+        finally:
+            self.local = outer
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
+        """Turn an annotated assignment of a local into a plain one."""
+        if self.used is not None or not self.local:
+            return self.generic_visit(node)
+        # The annotation of a local is never evaluated, but an expression in
+        # it can still make the name local or the function a generator
+        if not self.inert(node):
+            return self.generic_visit(node)
+        if node.value is not None:
+            return self.generic_visit(
+                ast.Assign(targets=[node.target], value=node.value)
+            )
+        # A bare one makes the name local and sits before a docstring: it
+        # stays, and only the type in it is not compared
+        node.annotation = ast.Name(id="annotation", ctx=ast.Load())
+        return self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> Optional[ast.AST]:
+        """Drop ``typing`` from an import that is inert."""
+        return self.drop(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> Optional[ast.AST]:
+        """Drop the inert names of an import from ``typing``."""
+        return self.drop(node)
+
+    def drop(self, node: Union[ast.Import, ast.ImportFrom]) -> Optional[ast.AST]:
+        """Drop the inert names of an import, and the import if none is left."""
+        if self.used is None or id(node) in self.first:
+            return node
+        node.names = [x for x in node.names if not self.inert(x, node)]
+        return node if node.names else None
+
+
+def parse_python(text: str) -> Optional[ast.Module]:
+    """Parse Python as the interpreter reads it.
+
+    Parameters
+    ----------
+    text : str
+        Content of the file, undecodable bytes kept as escapes.
+
+    Returns
+    -------
+    ast.Module or None
+        The syntax tree, or ``None`` if the file does not parse.
+    """
+    # The bytes, not the text: the interpreter honours a coding comment
+    data = text.encode("utf-8", "surrogateescape")
+    try:
+        return ast.parse(data)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def python_code(text: str, docstrings: bool = False) -> Optional[str]:
+    """Parse Python as the interpreter reads it and dump the normalised tree.
+
+    Parameters
+    ----------
+    text : str
+        Content of the file, undecodable bytes kept as escapes.
+    docstrings : bool
+        Drop the docstrings too (see ``Normalise``).
+
+    Returns
+    -------
+    str or None
+        The ``#!`` line, if any, and the syntax tree without comments,
+        formatting, positions, annotations of functions and locals, plain
+        ``typing`` imports and, if asked, docstrings. ``None`` if the file does
+        not parse, so the caller compares bytes.
+    """
+    tree = parse_python(text)
+    if tree is None:
+        return None
+    # The annotations go first: a name that only they use is no use
+    tree = Normalise(docstrings).visit(tree)
+    tree = Normalise(docstrings, mentioned_names(tree)).visit(tree)
+    tree = ast.fix_missing_locations(tree)
+    # The interpreter line chooses what runs a script started directly
+    shebang = text.split("\n", 1)[0] if text.startswith("#!") else ""
+    return shebang + "\n" + ast.dump(tree, include_attributes=False)
+
+
+def compare_python(old: str, new: str) -> List[str]:
+    """Compare two Python files as parsed code.
+
+    Parameters
+    ----------
+    old : str
+        Content at the base commit.
+    new : str
+        Content at the head commit.
+
+    Returns
+    -------
+    list
+        The byte comparison if the code differs or either side does not parse,
+        else none. Docstrings count if code in either file can read them.
+    """
+    trees = parse_python(old), parse_python(new)
+    if None in trees:
+        return compare_raw(old, new)
+    keep = any(reads_docstrings(tree) for tree in trees if tree is not None)
+    a, b = python_code(old, not keep), python_code(new, not keep)
+    if a == b:
+        return []
+    return compare_raw(old, new)
+
+
 def lint_free_toml(text: str) -> Optional[Dict[str, Any]]:
     """Parse a ``pyproject.toml`` and drop the settings of the lint tools.
 
@@ -696,7 +1140,13 @@ def typed(value: Any) -> Any:
     return (type(value).__name__, repr(value))
 
 
-def compare_toml(old: str, new: str) -> List[str]:
+class Changes(List[str]):
+    """Lines that describe a change, with whether only pytest settings differ."""
+
+    checks = False
+
+
+def compare_toml(old: str, new: str) -> Changes:
     """Compare two ``pyproject.toml`` files without the lint tool settings.
 
     Parameters
@@ -714,13 +1164,19 @@ def compare_toml(old: str, new: str) -> List[str]:
     """
     a, b = lint_free_toml(old), lint_free_toml(new)
     if a is None or b is None:
-        return compare_raw(old, new)
+        return Changes(compare_raw(old, new))
     a, b = typed(a), typed(b)
     if a == b:
-        return []
+        return Changes()
     changed = []
     for key in sorted(set(a) | set(b)):
         x, y = a.get(key), b.get(key)
+        # No lint table left makes the whole table absent on one side
+        x, y = (
+            (x, y)
+            if key != "tool"
+            else ({} if x is None else x, {} if y is None else y)
+        )
         if key == "tool" and isinstance(x, dict) and isinstance(y, dict):
             changed += [
                 f"tool.{name}"
@@ -729,7 +1185,9 @@ def compare_toml(old: str, new: str) -> List[str]:
             ]
         elif x != y:
             changed.append(key)
-    return [f"settings changed: {', '.join(changed) or 'values'}"]
+    lines = Changes([f"settings changed: {', '.join(changed) or 'values'}"])
+    lines.checks = changed == ["tool.pytest"]
+    return lines
 
 
 class CaseConfig(configparser.ConfigParser):
@@ -796,7 +1254,7 @@ def lint_free_cfg(text: str) -> Optional[Dict[str, Dict[str, str]]]:
     }
 
 
-def compare_cfg(old: str, new: str) -> List[str]:
+def compare_cfg(old: str, new: str) -> Changes:
     """Compare two ``setup.cfg`` files without the mypy sections.
 
     Parameters
@@ -814,9 +1272,11 @@ def compare_cfg(old: str, new: str) -> List[str]:
     """
     a, b = lint_free_cfg(old), lint_free_cfg(new)
     if a is None or b is None:
-        return compare_raw(old, new)
+        return Changes(compare_raw(old, new))
     changed = [x for x in sorted(set(a) | set(b)) if a.get(x) != b.get(x)]
-    return [f"sections changed: {', '.join(changed)}"] if changed else []
+    lines = Changes([f"sections changed: {', '.join(changed)}"] if changed else [])
+    lines.checks = bool(changed) and all(x in PYTEST_SECTIONS for x in changed)
+    return lines
 
 
 def blob_text(repo: Path, blob: str) -> str:
@@ -995,16 +1455,60 @@ def kind_of(path: str) -> Optional[str]:
     Returns
     -------
     str or None
-        ``"cpp"``, ``"inp"``, ``"toml"``, ``"cfg"``, ``"raw"`` or ``None`` if
+        ``"py"``, ``"cpp"``, ``"inp"``, ``"toml"``, ``"cfg"``, ``"raw"`` or ``None`` if
         unguarded. A file that C++ includes is guarded too, see ``compare``.
     """
+    if any(p.fullmatch(path) for p in UNGUARDED_PATTERNS):
+        return None
     for kind, patterns in KINDS:
         if any(p.fullmatch(path) for p in patterns):
             return kind
     return None
 
 
-def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
+def classify(
+    path: str,
+    kind: Optional[str],
+    sides: Tuple[Optional[Tuple[str, str]], Optional[Tuple[str, str]]],
+    read: Callable[[str], str],
+) -> bool:
+    """Decide whether a changed guarded file checks the numerics.
+
+    The only place that decides: numerics unless a rule below says checks.
+
+    Parameters
+    ----------
+    path : str
+        Path in the repository.
+    kind : str or None
+        Kind of the path, see ``kind_of``.
+    sides : tuple
+        The file before and after, as a git file mode and a blob id, or
+        ``None`` where it is absent.
+    read : callable
+        Reads a blob as text; called only for a regular ``pyproject.toml`` or
+        ``setup.cfg``.
+
+    Returns
+    -------
+    bool
+        True for the files of ``CHECK_PATTERNS`` and for a ``pyproject.toml``
+        or ``setup.cfg`` of which every present side is a regular file and
+        every difference, against an empty file for an absent side, lies in
+        the pytest settings. A file that does not parse, a link and a
+        submodule are numerics.
+    """
+    if any(p.fullmatch(path) for p in CHECK_PATTERNS):
+        return True
+    present = [x for x in sides if x is not None]
+    if kind not in ("toml", "cfg") or any(mode not in REGULAR for mode, _ in present):
+        return False
+    compare_config = compare_toml if kind == "toml" else compare_cfg
+    before, after = (read(x[1]) if x else "" for x in sides)
+    return compare_config(before, after).checks
+
+
+def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
     """Find every semantic change in the guarded content between two commits.
 
     Parameters
@@ -1044,7 +1548,7 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
     )
     # A file a C++ file includes is part of the code whatever its extension
     included = include_closure(old_tree, read) | include_closure(new_tree, read)
-    report: Dict[str, List[str]] = {}
+    report: Dict[str, Changes] = {}
     for path in sorted(set(old_tree) | set(new_tree)):
         kind = kind_of(path)
         if path in included and kind != "cpp":
@@ -1053,13 +1557,13 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
             continue
         old_mode, old_blob = old_tree.get(path, ("", ""))
         new_mode, new_blob = new_tree.get(path, ("", ""))
-        changes: List[str] = []
+        changes = Changes()
         if path not in new_tree:
-            changes = ["file deleted"]
+            changes = Changes(["file deleted"])
         elif path not in old_tree:
             # A new file in guarded scope is a change too: a new local header can
             # shadow an include, a new input or workflow changes what runs
-            changes = ["file added"]
+            changes = Changes(["file added"])
         else:
             if old_mode != new_mode:
                 changes.append(f"file mode {old_mode} -> {new_mode}")
@@ -1074,6 +1578,8 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
                     changes += compare_cpp(old, new)
                 elif kind == "inp":
                     changes += compare_inp(old, new)
+                elif kind == "py":
+                    changes += compare_python(old, new)
                 elif kind == "toml":
                     changes += compare_toml(old, new)
                 elif kind == "cfg":
@@ -1081,6 +1587,8 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, List[str]]:
                 else:
                     changes += compare_raw(old, new)
         if changes:
+            sides = (old_tree.get(path), new_tree.get(path))
+            changes.checks = classify(path, kind, sides, read)
             report[path] = changes
     return report
 
@@ -1128,8 +1636,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(printable(path))
         for change in changes:
             print(f"  {printable(change)}")
+    checks = sum(changes.checks for changes in report.values())
     if report:
-        print(f"\nNumerics changed in {len(report)} file(s): consent needed.")
+        print()
+        if len(report) > checks:
+            print(
+                f"Numerics changed in {len(report) - checks} file(s): consent needed."
+            )
+        if checks:
+            print(
+                f"The checks of the numerics changed in {checks} file(s) (the guard, "
+                "the harness, its references or a workflow): consent needed."
+            )
         return 1
     print("No change of the numerics.")
     return 0

@@ -91,11 +91,16 @@ The check `numerics-guard` ([numerics-guard.yml](.github/workflows/numerics-guar
 [tests/README.md](tests/README.md)) fails any pull request that changes
 the guarded content without it.
 It ignores formatting, comments and the order of adjacent includes, so a
-formatting commit passes. It also guards the regression harness and
+formatting commit passes. It also guards the regression harness, its Python
+compared as parsed code so a comment, a plain type annotation or a plain
+`typing` import edit passes (a closed list, see `guard.py`: anything else in
+the harness Python counts), and the
 references (`tests/regression/`, `tests/numerics/`), grid and data files,
 every file a guarded C++ file includes, `.gitattributes`, `.gitmodules`, the
 workflows (`.github/`) and test runner settings, but not the lint configuration
-(`.pre-commit-config.yaml`, ruff and mypy settings).
+(`.pre-commit-config.yaml`, ruff and mypy settings), `lint.yml`, `dependabot.yml`
+or the unit tests of the guard (`test_*.py` in `tests/numerics/` and
+`tests/regression/`).
 Do not edit `tests/numerics/` or the guard workflow to get past it.
 
 Where the numerics live:
