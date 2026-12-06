@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
-from netCDF4 import Dataset  # pylint: disable=no-name-in-module
+from netCDF4 import Dataset
 
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = Path(__file__).with_name("reference.json.gz")
