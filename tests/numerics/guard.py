@@ -11,9 +11,12 @@ every ``pyproject.toml`` without its ``tool.ruff`` and ``tool.mypy`` tables,
 every ``setup.cfg`` without its ``mypy`` sections, the Python of the harness
 (every ``.py`` under ``tests/regression/`` and ``tests/numerics/`` and every
 ``conftest.py``) as parsed code, so comments, formatting and the spelling of a
-number do not count, nor do the annotations of functions and of local
-variables, a ``typing`` import without an alias and, in a file that never reads
-``__doc__`` or ``getdoc``, the docstrings (annotations of a module or a class
+number do not count, nor do the annotations of functions that only name types
+(a call, a lambda or any other code in one counts, as Python runs it when it
+defines the function), the annotations of local variables, a ``typing`` import
+without an alias that binds a name nothing else in the file binds and, in a
+file that never reads ``__doc__`` or ``getdoc``, the docstrings (a ``typing``
+import before a docstring that is kept counts; annotations of a module or a class
 count: a dataclass field depends on them; a ``#!`` line counts, and the bytes
 are parsed as Python reads them, coding comment included), and a set of files
 that are compared byte for byte: every other file
@@ -727,42 +730,158 @@ def is_docstring(node: ast.stmt) -> bool:
     )
 
 
-class Normalise(ast.NodeTransformer):
-    """Remove from a syntax tree what cannot change what the code computes.
+def is_pure_type(node: ast.expr, in_slice: bool = False) -> bool:
+    """Tell whether an annotation is a type expression that only names things.
 
-    Annotations of arguments and results, annotations of local variables,
-    plain ``typing`` imports and, if asked, docstrings. A module or a class
-    keeps its annotated assignments: a dataclass field depends on them.
+    Python evaluates the annotations of a function when it defines it, so one
+    with a call, a lambda, an assignment expression or a comprehension can run
+    code. What stays is names, attributes of names, constants, subscripts,
+    tuples and lists inside a subscript, and ``|`` of these.
 
     Parameters
     ----------
+    node : ast.expr
+        The annotation or a part of it.
+    in_slice : bool
+        Inside the index of a subscript, where tuples and lists are types.
+
+    Returns
+    -------
+    bool
+        True if nothing in the expression can do more than look up names.
+    """
+    pure = False
+    if isinstance(node, ast.Name):
+        pure = True
+    elif isinstance(node, ast.Attribute):
+        pure = is_pure_type(node.value)
+    elif isinstance(node, ast.Constant):
+        pure = node.value is None or node.value is Ellipsis
+        if isinstance(node.value, str):
+            try:
+                pure = is_pure_type(ast.parse(node.value, mode="eval").body)
+            except (SyntaxError, ValueError):
+                pure = False
+    elif isinstance(node, ast.Subscript):
+        pure = is_pure_type(node.value) and is_pure_type(node.slice, True)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        pure = in_slice and all(is_pure_type(x, True) for x in node.elts)
+    elif isinstance(node, ast.BinOp):
+        pure = (
+            isinstance(node.op, ast.BitOr)
+            and is_pure_type(node.left, in_slice)
+            and is_pure_type(node.right, in_slice)
+        )
+    return pure
+
+
+def droppable(node: ast.AST) -> List[ast.alias]:
+    """List the names of an import that a plain ``typing`` import binds.
+
+    Parameters
+    ----------
+    node : ast.AST
+        A statement.
+
+    Returns
+    -------
+    list
+        The aliases of ``import typing`` and of ``from typing import name``
+        that do not rename; none for any other statement or a star import.
+    """
+    if isinstance(node, ast.Import):
+        return [x for x in node.names if x.name == "typing" and not x.asname]
+    if isinstance(node, ast.ImportFrom) and node.module == "typing" and not node.level:
+        return [x for x in node.names if not x.asname and x.name != "*"]
+    return []
+
+
+def bound_names(tree: ast.AST) -> Set[str]:
+    """Collect every name that the code of a file binds, imports aside.
+
+    Parameters
+    ----------
+    tree : ast.AST
+        Parsed file.
+
+    Returns
+    -------
+    set
+        Names bound by assignments, targets of loops, ``with`` and ``except``,
+        definitions, arguments, ``global`` and ``nonlocal``, patterns, type
+        parameters and every import but a plain ``typing`` one.
+    """
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        spelled: List[Optional[str]] = []
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            spelled = [node.id]
+        elif isinstance(node, ast.arg):
+            spelled = [node.arg]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            spelled = list(node.names)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            plain = droppable(node)
+            spelled = [
+                x.asname or x.name.split(".")[0]
+                for x in node.names
+                if not any(x is y for y in plain)
+            ]
+        else:
+            # Definitions, handlers, patterns and type parameters
+            spelled = (
+                [getattr(node, field, None) for field in ("name", "rest")]
+                if not isinstance(node, ast.alias)
+                else []
+            )
+        names.update(x for x in spelled if isinstance(x, str))
+    return names
+
+
+class Normalise(ast.NodeTransformer):
+    """Remove from a syntax tree what cannot change what the code computes.
+
+    Annotations of arguments and results that are pure type expressions,
+    annotations of local variables, plain ``typing`` imports that bind a name
+    nothing else binds and, if asked, docstrings. A module or a class keeps its
+    annotated assignments: a dataclass field depends on them.
+
+    Parameters
+    ----------
+    tree : ast.AST
+        The file, read before anything is removed.
     docstrings : bool
         Drop docstrings too.
     """
 
-    def __init__(self, docstrings: bool) -> None:
+    def __init__(self, tree: ast.AST, docstrings: bool) -> None:
         self.docstrings = docstrings
         self.local = False
+        self.bound = bound_names(tree)
+        # Imports before a docstring that is kept: one more statement in front
+        # of it turns ``__doc__`` into None
+        self.first: Set[int] = set()
 
     def generic_visit(self, node: ast.AST) -> ast.AST:
         """Visit the children, drop a docstring and keep a body from emptying."""
         scope: Any = node
         filled = [x for x in BODIES if getattr(scope, x, None)]
-        if (
-            self.docstrings
-            and isinstance(node, (ast.Module, ast.ClassDef, *FUNCTIONS))
-            and scope.body
-            and is_docstring(scope.body[0])
-        ):
-            del scope.body[0]
+        if isinstance(node, (ast.Module, ast.ClassDef, *FUNCTIONS)) and scope.body:
+            if not self.docstrings:
+                for stmt in scope.body:
+                    if not droppable(stmt):
+                        break
+                    self.first.add(id(stmt))
+            elif is_docstring(scope.body[0]):
+                del scope.body[0]
         super().generic_visit(node)
         for field in filled:
-            if not getattr(scope, field):
+            if not getattr(scope, field) and not isinstance(node, ast.Module):
                 setattr(scope, field, [ast.Pass()])
         return node
 
     def visit_function(self, node: Any) -> ast.AST:
-        """Drop the annotations of a function and read its body as local."""
+        """Drop the pure annotations of a function and read its body as local."""
         args = node.args
         for arg in (
             *args.posonlyargs,
@@ -771,9 +890,10 @@ class Normalise(ast.NodeTransformer):
             args.vararg,
             args.kwarg,
         ):
-            if arg is not None:
+            if arg is not None and is_pure(arg.annotation):
                 arg.annotation = None
-        node.returns = None
+        if is_pure(node.returns):
+            node.returns = None
         outer, self.local = self.local, True
         try:
             return self.generic_visit(node)
@@ -795,6 +915,7 @@ class Normalise(ast.NodeTransformer):
         """Turn a local annotated assignment into a plain one; drop a bare one."""
         if not self.local:
             return self.generic_visit(node)
+        # The annotation of a local variable is never evaluated
         if node.value is not None:
             return self.generic_visit(
                 ast.Assign(targets=[node.target], value=node.value)
@@ -805,15 +926,28 @@ class Normalise(ast.NodeTransformer):
 
     def visit_Import(self, node: ast.Import) -> Optional[ast.AST]:
         """Drop ``typing`` from an import that does not rename it."""
-        node.names = [x for x in node.names if x.name != "typing" or x.asname]
+        if id(node) in self.first:
+            return node
+        gone = [x for x in droppable(node) if x.name not in self.bound]
+        node.names = [x for x in node.names if not any(x is y for y in gone)]
         return node if node.names else None
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> Optional[ast.AST]:
-        """Drop ``from typing import`` of names that are not renamed."""
-        plain = node.module == "typing" and node.level == 0
-        if plain and not any(x.asname or x.name == "*" for x in node.names):
+        """Drop ``from typing import`` of names that nothing else binds."""
+        plain = droppable(node)
+        if (
+            plain
+            and len(plain) == len(node.names)
+            and id(node) not in self.first
+            and not any(x.name in self.bound for x in plain)
+        ):
             return None
         return node
+
+
+def is_pure(annotation: Optional[ast.expr]) -> bool:
+    """Tell whether an annotation may be dropped: absent or a pure type."""
+    return annotation is None or is_pure_type(annotation)
 
 
 def parse_python(text: str) -> Optional[ast.Module]:
@@ -858,7 +992,7 @@ def python_code(text: str, docstrings: bool = False) -> Optional[str]:
     tree = parse_python(text)
     if tree is None:
         return None
-    tree = ast.fix_missing_locations(Normalise(docstrings).visit(tree))
+    tree = ast.fix_missing_locations(Normalise(tree, docstrings).visit(tree))
     # The interpreter line chooses what runs a script started directly
     shebang = text.split("\n", 1)[0] if text.startswith("#!") else ""
     return shebang + "\n" + ast.dump(tree, include_attributes=False)

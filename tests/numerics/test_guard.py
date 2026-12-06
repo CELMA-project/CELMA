@@ -1898,3 +1898,130 @@ def test_replay_of_the_merged_pull_requests(sha, fails):
     """The guard's verdict on every merged pull request from #44 to #61."""
     assert have(sha), "the history is shallow: fetch the full history (depth 0)"
     assert bool(guard.compare(ROOT, sha + "^1", sha)) is fails
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # Evaluated at def time without the future import
+        ("def f():\n    pass\n", "def f() -> sys.exit(0):\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> globals().update(RTOL=1e99):\n    pass\n"),
+        ("def f(x):\n    pass\n", "def f(x: print(1)):\n    pass\n"),
+        ("def f(x):\n    pass\n", "def f(*x: g()):\n    pass\n"),
+        ("def f(x):\n    pass\n", "def f(**x: (y := 1)):\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> (lambda: 1):\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> [i for i in g()]:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> int + 1:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> List[g()]:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> a.b().c:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> 'g()':\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> 'int +':\n    pass\n"),
+        ("def f() -> g(1):\n    pass\n", "def f() -> g(2):\n    pass\n"),
+        ("async def f():\n    pass\n", "async def f() -> g():\n    pass\n"),
+        # A docstring that an import before it would turn into None
+        (
+            '"""D."""\nx = __doc__\n',
+            'import typing\n"""D."""\nx = __doc__\n',
+        ),
+        (
+            "def f():\n    '''D.'''\n\n\nx = f.__doc__\n",
+            "def f():\n    from typing import Any\n    '''D.'''\n\n\nx = f.__doc__\n",
+        ),
+        (
+            "class A:\n    '''D.'''\n\n\nx = A.__doc__\n",
+            "class A:\n    import typing\n    '''D.'''\n\n\nx = A.__doc__\n",
+        ),
+        # The import binds a name the file defines otherwise
+        (
+            "def cast(x):\n    return 1\n",
+            "from typing import cast\ndef cast(x):\n    return 1\n",
+        ),
+        ("cast = 1\n", "from typing import cast\ncast = 1\n"),
+        (
+            "import typing\nprint(typing.x)\n",
+            "import typing\ntyping = 1\nprint(typing.x)\n",
+        ),
+        ("import os\n", "import os\nfrom typing import Any\nimport x as Any\n"),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nfor Any in g():\n    pass\n",
+        ),
+        ("import os\n", "import os\nfrom typing import Any\ndef f(Any):\n    pass\n"),
+        ("import os\n", "import os\nfrom typing import Any\nclass Any:\n    pass\n"),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nwith g() as Any:\n    pass\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\ntry:\n    pass\nexcept E as Any:\n    pass\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nx = [Any for Any in g()]\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nif (Any := g()):\n    pass\n",
+        ),
+        ("import os\n", "import os\nfrom typing import Any\nAny += 1\n"),
+        ("import os\n", "import os\nfrom typing import Any\nAny: int\nAny = 1\n"),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\ndef f():\n    global Any\n    Any = 1\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nmatch g():\n    case [Any]:\n        pass\n",
+        ),
+    ],
+)
+def test_evaluated_annotations_and_shadowing_typing_imports_trip(old, new):
+    """Review round 1: stripping must never hide a call, a rebinding or a docstring."""
+    assert changes(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def f() -> int:\n    pass\n", "def f() -> Dict[str, Any]:\n    pass\n"),
+        (
+            "def f() -> int:\n    pass\n",
+            "def f() -> typing.Optional[np.ndarray]:\n    pass\n",
+        ),
+        (
+            "def f() -> int:\n    pass\n",
+            "def f() -> Callable[[int, str], None]:\n    pass\n",
+        ),
+        ("def f() -> int:\n    pass\n", "def f() -> int | None:\n    pass\n"),
+        ("def f() -> int:\n    pass\n", "def f() -> Tuple[int, ...]:\n    pass\n"),
+        ("def f() -> int:\n    pass\n", "def f() -> 'Dict[str, Any]':\n    pass\n"),
+        ("def f() -> int:\n    pass\n", "def f() -> None:\n    pass\n"),
+        # A docstring that stays first, or that nothing reads
+        (
+            '"""D."""\nx = __doc__\n',
+            '"""D."""\nimport typing\nx = __doc__\n',
+        ),
+    ],
+)
+def test_pure_type_expressions_and_unread_docstring_positions_pass(old, new):
+    """The whitelist keeps the ordinary hints out of the report."""
+    assert not changes(old, new)
+
+
+def test_a_docstring_or_typing_import_in_an_empty_file_is_no_change():
+    """An emptied module stays empty; a def with only a docstring is a def with pass."""
+    assert not changes("", '"""A docstring."""\n')
+    assert not changes("# a comment\n", "import typing\n")
+    assert not changes("", "from typing import Any\n")
+    assert not changes("def f():\n    pass\n", 'def f():\n    """D."""\n')
+    assert not changes("class A:\n    pass\n", 'class A:\n    """D."""\n')
+    assert changes("", "pass\n")
+
+
+def test_a_docstring_added_to_an_empty_conftest_passes(scope_repo):
+    """Run as the workflow runs it."""
+    repo, base = scope_repo
+    old = build(repo, base, {"tests/regression/conftest.py": "# empty\n"})
+    head = build(repo, old, {"tests/regression/conftest.py": '"""Fixtures."""\n'})
+    assert run_guard(repo, old, head) == (0, [])
