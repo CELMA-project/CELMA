@@ -4,8 +4,10 @@ name: Numerics guard
 # stencils, boundary conditions, inputs, solver and inversion settings, files
 # the C++ includes, grid and data files, the BOUT++ image, compiler flags, the
 # regression harness, its tolerances and references, test runner settings,
-# every workflow or this guard) unless an approver (ALLOWED_APPROVERS) approved
-# that head against that base. Lint configuration is not guarded.
+# every workflow but lint.yml and dependabot.yml, or this guard) unless an
+# approver (ALLOWED_APPROVERS) approved that head against that base. Lint
+# configuration, lint.yml, dependabot.yml and the unit tests of the guard are
+# not guarded.
 #
 # Another label added or removed is no event of the approval: its run neither
 # approves nor drops the label, it re-reads whether the approval still holds,
@@ -178,7 +180,7 @@ jobs:
                 echo "Another label: the approval still holds."
                 exit 0
               fi
-              echo "::error::The numerics changed and no approval holds for this head and base. Another label changes nothing about that."
+              echo "::error::Guarded content changed and no approval holds for this head and base. Another label changes nothing about that."
               exit 1
             fi
             if python3 -I "$TRUSTED_DIR/approval.py" pr "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/live.json"; then
@@ -215,5 +217,5 @@ jobs:
               exit 0
             fi
           fi
-          echo "::error::The numerics changed. Consent is an approver applying the label $LABEL to this head and base; any later push, retarget, reopen or other event needs it again."
+          echo "::error::Guarded content changed (the report above names the files). Consent is an approver applying the label $LABEL to this head and base; any later push, retarget, reopen or other event needs it again."
           exit 1
