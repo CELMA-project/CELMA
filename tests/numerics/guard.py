@@ -1171,9 +1171,12 @@ def compare_toml(old: str, new: str) -> Changes:
     changed = []
     for key in sorted(set(a) | set(b)):
         x, y = a.get(key), b.get(key)
-        if key == "tool":
-            # No lint table left can make the whole table absent on one side
-            x, y = x or {}, y or {}
+        # No lint table left makes the whole table absent on one side
+        x, y = (
+            (x, y)
+            if key != "tool"
+            else ({} if x is None else x, {} if y is None else y)
+        )
         if key == "tool" and isinstance(x, dict) and isinstance(y, dict):
             changed += [
                 f"tool.{name}"
@@ -1463,6 +1466,34 @@ def kind_of(path: str) -> Optional[str]:
     return None
 
 
+def lone_file(line: str, kind: Optional[str], mode: str, old: str, new: str) -> Changes:
+    """Describe an added or deleted file, as a check if it is only pytest settings.
+
+    Parameters
+    ----------
+    line : str
+        The description, ``"file added"`` or ``"file deleted"``.
+    kind : str or None
+        Kind of the path, see ``kind_of``.
+    mode : str
+        Git file mode of the file that exists.
+    old, new : str
+        Content of the file on each side, empty where it does not exist.
+
+    Returns
+    -------
+    Changes
+        The description; a check if a regular ``pyproject.toml`` or
+        ``setup.cfg`` differs from an empty one only in the pytest settings.
+    """
+    changes = Changes([line])
+    if mode in REGULAR and kind == "toml":
+        changes.checks = compare_toml(old, new).checks
+    elif mode in REGULAR and kind == "cfg":
+        changes.checks = compare_cfg(old, new).checks
+    return changes
+
+
 def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
     """Find every semantic change in the guarded content between two commits.
 
@@ -1514,11 +1545,11 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
         new_mode, new_blob = new_tree.get(path, ("", ""))
         changes = Changes()
         if path not in new_tree:
-            changes = Changes(["file deleted"])
+            changes = lone_file("file deleted", kind, old_mode, read(old_blob), "")
         elif path not in old_tree:
             # A new file in guarded scope is a change too: a new local header can
             # shadow an include, a new input or workflow changes what runs
-            changes = Changes(["file added"])
+            changes = lone_file("file added", kind, new_mode, "", read(new_blob))
         else:
             if old_mode != new_mode:
                 changes.append(f"file mode {old_mode} -> {new_mode}")

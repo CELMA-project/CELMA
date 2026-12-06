@@ -2206,3 +2206,56 @@ def test_a_pytest_only_config_change_next_to_a_numerics_change(scope_repo, capsy
     code, out = summary(repo, base, build(repo, base, edits), capsys)
     assert code == 1
     assert NUMERICS_LINE.format(1) in out and CHECKS_LINE.format(1) in out
+
+
+@pytest.mark.parametrize(
+    ("path", "content", "line"),
+    [
+        ("pyproject.toml", PYTEST_TABLE, "checks"),
+        (
+            "pyproject.toml",
+            PYTEST_TABLE + "\n[tool.ruff]\nline-length = 90\n",
+            "checks",
+        ),
+        ("pyproject.toml", PYTEST_TABLE + DEPENDENCY, "numerics"),
+        ("pyproject.toml", DEPENDENCY, "numerics"),
+        ("pyproject.toml", "def (:\n", "numerics"),
+        ("pyproject.toml", "\n[tool.ruff]\nline-length = 90\n", "numerics"),
+        ("setup.cfg", PYTEST_CFG, "checks"),
+        ("setup.cfg", "[pytest]\naddopts = -q\n", "checks"),
+        ("setup.cfg", PYTEST_CFG + "\n[metadata]\nname = x\n", "numerics"),
+        ("setup.cfg", "[tool:pytest] x\naddopts = -q\n", "numerics"),
+    ],
+)
+def test_an_added_or_deleted_config_is_classified_by_its_content(
+    scope_repo, capsys, path, content, line
+):
+    """A new or removed file counts as a check only if all of it is pytest."""
+    repo, base = scope_repo
+    without = build(repo, base, {path: None})
+    with_file = build(repo, without, {path: content})
+    for old, new in ((without, with_file), (with_file, without)):
+        code, out = summary(repo, old, new, capsys)
+        assert code == 1
+        assert (NUMERICS_LINE.format(1) in out) is (line == "numerics")
+        assert (CHECKS_LINE.format(1) in out) is (line == "checks")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "checks"),
+    [
+        ("", PYTEST_TABLE, True),
+        ("tool = []\n", PYTEST_TABLE, False),
+        (PYTEST_TABLE, "tool = []\n", False),
+        ("tool = 0\n", "tool = 1\n", False),
+        ("tool = {}\n", PYTEST_TABLE, True),
+        ("tool = []\n", "tool = {}\n", False),
+        (PYTEST_TABLE, PYTEST_TABLE.replace("-q", "-x"), True),
+    ],
+)
+def test_a_tool_that_is_no_table_is_no_pytest_change(old, new, checks):
+    """Only a difference inside the pytest table is a check; the key is named."""
+    lines = guard.compare_toml(old, new)
+    assert lines
+    assert lines.checks is checks
+    assert ("tool" in lines[0].replace("tool.pytest", "")) is not checks
