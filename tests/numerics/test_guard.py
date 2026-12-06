@@ -190,7 +190,7 @@ def test_deleted_and_added_files_in_guarded_scope_fail():
 
 def test_every_workflow_and_compiler_flags_are_guarded():
     """Any edit of a workflow, the pinned image included, or of a CMakeLists."""
-    for workflow in (".github/workflows/test.yml", ".github/workflows/lint.yml"):
+    for workflow in (".github/workflows/test.yml", ".github/workflows/image.yml"):
         text = read_head(workflow)
         assert list(
             guard.compare(ROOT, "HEAD", commit_with({workflow: text + "# x\n"}))
@@ -604,7 +604,6 @@ def test_the_push_path_reads_every_page_of_associated_pull_requests():
         "tox.ini",
         "conftest.py",
         "tests/regression/conftest.py",
-        ".github/dependabot.yml",
         ".github/actions/local/action.yml",
         ".github/CODEOWNERS",
     ],
@@ -1089,6 +1088,14 @@ PASSING: Dict[str, Callable[[Read], Edits]] = {
     "same tolerance spelled otherwise": lambda r: {
         REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1e-06")
     },
+    # Nothing in mes.py reads a docstring
+    "harness docstring edited": lambda r: {
+        "tests/regression/mes.py": replaced(
+            r("tests/regression/mes.py"),
+            '"""Operator errors of',
+            '"""The operator errors of',
+        )
+    },
     "approval comment added": lambda r: {
         "tests/numerics/approval.py": r("tests/numerics/approval.py") + "# x\n"
     },
@@ -1332,15 +1339,13 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         },
         [TEST_YML],
     ),
-    "lint gets write-all": (
+    "test workflow gets write-all": (
         lambda r: {
-            ".github/workflows/lint.yml": replaced(
-                r(".github/workflows/lint.yml"),
-                "jobs:\n",
-                "permissions: write-all\n\njobs:\n",
+            TEST_YML: replaced(
+                r(TEST_YML), "jobs:\n", "permissions: write-all\n\njobs:\n"
             )
         },
-        [".github/workflows/lint.yml"],
+        [TEST_YML],
     ),
     "new privileged workflow": (
         lambda r: {".github/workflows/x.yml": "on: pull_request_target\n"},
@@ -1419,17 +1424,7 @@ FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
         lambda r: {REGRESSION: "# -*- coding: latin-1 -*-\n" + r(REGRESSION)},
         [REGRESSION],
     ),
-    # Code can read a docstring, from the file or from another one
-    "harness docstring edited": (
-        lambda r: {
-            "tests/regression/mes.py": replaced(
-                r("tests/regression/mes.py"),
-                '"""Operator errors of',
-                '"""The operator errors of',
-            )
-        },
-        ["tests/regression/mes.py"],
-    ),
+    # Code can read a docstring: the guard reads its own
     "interpreter line of a harness script": (
         lambda r: {REGRESSION: "#!/usr/bin/env -S python3 -O\n" + r(REGRESSION)},
         [REGRESSION],
@@ -1674,3 +1669,232 @@ def test_lint_settings_fail_closed_without_tomllib(scope_repo):
     )
     hidden = "sys.modules['tomllib'] = None"
     assert run_guard(repo, base, head, hidden) == (1, ["pyproject.toml"])
+
+
+def changes(old: str, new: str) -> bool:
+    """Tell whether the guard sees a change between two Python sources."""
+    return bool(guard.compare_python(old, new))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def f(x):\n    return x\n", "def f(x: int) -> int:\n    return x\n"),
+        (
+            "def f(a, /, b, *c, d, **e):\n    pass\n",
+            "def f(a: int, /, b: str, *c: int, d: float, **e: Any) -> None:\n    pass\n",
+        ),
+        (
+            "async def f(x):\n    def g(y):\n        return y\n    return g(x)\n",
+            "async def f(x: int) -> int:\n    def g(y: int) -> int:\n        return y\n"
+            "    return g(x)\n",
+        ),
+        ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
+        ("def f():\n    x = 1\n", "def f():\n    x: int\n    x = 1\n"),
+        ("def f():\n    x: int\n", "def f():\n    pass\n"),
+        ("import os\n", "import os\nimport typing\n"),
+        ("import os\n", "import os\nfrom typing import Any, List\n"),
+        ("import os\nimport sys\n", "import os\nimport typing, sys\n"),
+    ],
+)
+def test_annotations_and_typing_imports_are_no_change(old, new):
+    """Annotations of a function and its locals, and plain typing imports, pass."""
+    assert not changes(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("import os\n", "import os\nfrom typing import List as L\n"),
+        ("import os\n", "import os\nimport typing as t\n"),
+        ("import os\n", "import os\nfrom typing import *\n"),
+        ("x = 1\n", "x: int = 1\n"),
+        ("x: int = 1\n", "x: float = 1\n"),
+        ("class A:\n    x: int = 1\n", "class A:\n    x: float = 1\n"),
+        ("class A:\n    x = 1\n", "class A:\n    x: int = 1\n"),
+        (
+            "def f():\n    class A:\n        x: int = 1\n",
+            "def f():\n    class A:\n        x: float = 1\n",
+        ),
+        ("def f():\n    x: int = 1\n", "def f():\n    x: int = 2\n"),
+        ("def f(x: int = 1):\n    pass\n", "def f(x: int = 2):\n    pass\n"),
+        ("def f(x: int):\n    pass\n", "def f(y: int):\n    pass\n"),
+        ("def f(x: int):\n    pass\n", "def f(x: int, y: int):\n    pass\n"),
+        ("def f(x: int):\n    pass\n", "def f(x: int):\n    return x\n"),
+        (
+            "def f(x: int) -> int:\n    return x\n",
+            "def f(x: int) -> int:\n    return 1\n",
+        ),
+    ],
+)
+def test_other_changes_with_annotations_still_trip(old, new):
+    """Aliased imports, module and class fields and any changed value count."""
+    assert changes(old, new)
+
+
+def test_docstrings_are_no_change_unless_something_reads_them():
+    """Dropping docstrings is safe only for a file with no reader of ``__doc__``."""
+    old = '"""Module."""\n\n\nclass A:\n    """A."""\n\n\ndef f():\n    """F."""\n'
+    new = old.replace("Module", "The module").replace('"""A."""', '"""B."""')
+    new = new.replace("F.", "G.")
+    assert not changes(old, new)
+    assert not changes(old, old.replace('    """F."""\n', "    pass\n"))
+    for reader_code in (
+        "print(__doc__)\n",
+        "print(f.__doc__)\n",
+        "x = getdoc(f)\n",
+        "import inspect\nx = inspect.getdoc(f)\n",
+        'x = vars(f)["__doc__"]\n',
+    ):
+        assert changes(old + reader_code, new + reader_code)
+        # Either side that reads docstrings keeps them on both
+        assert changes(old, new + reader_code)
+        assert changes(old + reader_code, new)
+    # A string that is not the first statement is code, not a docstring
+    assert changes("def f():\n    pass\n    'x'\n", "def f():\n    pass\n    'y'\n")
+
+
+def test_shebang_coding_comment_and_parse_failure_still_count():
+    """The interpreter line, the coding comment and a broken file are compared."""
+    assert changes("x = 1\n", "#!/usr/bin/env python3 -O\nx = 1\n")
+    assert changes('x = "\u00e9"\n', '# -*- coding: latin-1 -*-\nx = "\u00e9"\n')
+    assert changes("def (:\n", "def (:\n\n")
+    assert not changes("def (:\n", "def (:\n")
+
+
+UNGUARDED = [
+    ".github/workflows/lint.yml",
+    ".github/dependabot.yml",
+    "tests/numerics/test_guard.py",
+    "tests/numerics/test_anything.py",
+    "tests/regression/test_new.py",
+]
+GUARDED_NEXT_TO_THEM = [
+    ".github/workflows/test.yml",
+    ".github/workflows/image.yml",
+    ".github/workflows/numerics-guard.yml",
+    ".github/workflows/lint.yml.bak",
+    ".github/CODEOWNERS",
+    "tests/numerics/guard.py",
+    "tests/numerics/approval.py",
+    "tests/numerics/conftest.py",
+    "tests/numerics/sub/test_x.py",
+    "tests/numerics/test_x.txt",
+    "tests/regression/regression.py",
+    "tests/regression/conftest.py",
+    "tests/regression/mes-reference.json",
+]
+
+
+@pytest.mark.parametrize("path", UNGUARDED)
+def test_the_unit_tests_of_the_guard_and_the_lint_workflow_are_unguarded(path):
+    """Nothing that computes or compares numbers runs these files."""
+    assert guard.kind_of(path) is None
+
+
+@pytest.mark.parametrize("path", GUARDED_NEXT_TO_THEM)
+def test_everything_else_of_the_harness_and_workflows_stays_guarded(path):
+    """The exclusion is explicit: the rest of each folder is guarded by default."""
+    assert guard.kind_of(path) in ("py", "raw")
+
+
+def test_edits_of_unguarded_files_pass_and_of_their_neighbours_fail(scope_repo):
+    """Run as the workflow runs it, on commits."""
+    repo, base = scope_repo
+    read = reader(repo, base)
+    for path in (".github/workflows/lint.yml", "tests/numerics/test_guard.py"):
+        head = build(repo, base, {path: read(path) + "# x\n+ 1\n"})
+        assert run_guard(repo, base, head) == (0, [])
+    new = {
+        ".github/dependabot.yml": "version: 2\n",
+        "tests/regression/test_n.py": "x\n",
+    }
+    assert run_guard(repo, base, build(repo, base, new)) == (0, [])
+    for path in (
+        ".github/workflows/test.yml",
+        ".github/workflows/image.yml",
+        ".github/workflows/numerics-guard.yml",
+    ):
+        head = build(repo, base, {path: read(path) + "# x\n"})
+        assert run_guard(repo, base, head) == (1, [path])
+
+
+def summary(repo: Path, base: str, head: str, capsys) -> Tuple[int, str]:
+    """Run the guard in this process and return the exit code and its output."""
+    capsys.readouterr()
+    code = guard.main(["--repo", str(repo), base, head])
+    return code, capsys.readouterr().out
+
+
+NUMERICS_LINE = "Numerics changed in {} file(s): consent needed."
+CHECKS_LINE = (
+    "The checks of the numerics changed in {} file(s) (the guard, the harness, "
+    "its references or a workflow): consent needed."
+)
+
+
+def test_the_report_tells_numerics_from_the_checks_of_the_numerics(scope_repo, capsys):
+    """Numerics only, checks only, and both name only what changed."""
+    repo, base = scope_repo
+    read = reader(repo, base)
+    model = {"CMakeLists.txt": read("CMakeLists.txt") + "add_compile_options(-O3)\n"}
+    checks = {
+        REGRESSION: replaced(read(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1.0e-3"),
+        TEST_YML: read(TEST_YML) + "# x\n",
+        "tests/regression/conftest.py": "x = 1\n",
+        "pytest.ini": "[pytest]\n",
+    }
+    code, out = summary(repo, base, build(repo, base, model), capsys)
+    assert code == 1
+    assert NUMERICS_LINE.format(1) in out
+    assert "checks of the numerics" not in out
+    code, out = summary(repo, base, build(repo, base, checks), capsys)
+    assert code == 1
+    assert CHECKS_LINE.format(4) in out
+    assert "Numerics changed" not in out
+    code, out = summary(repo, base, build(repo, base, {**model, **checks}), capsys)
+    assert code == 1
+    assert NUMERICS_LINE.format(1) in out and CHECKS_LINE.format(4) in out
+    assert out.index("Numerics changed") < out.index("The checks of")
+    assert summary(repo, base, base, capsys) == (0, "No change of the numerics.\n")
+
+
+def test_the_workflow_names_guarded_content_not_the_numerics():
+    """The error text is true when only a check changed."""
+    text = (ROOT / ".github/workflows/numerics-guard.yml").read_text()
+    assert "The numerics changed" not in text
+    assert text.count("Guarded content changed") == 2
+    assert "Guarded content changed (the report above names the files). Consent" in text
+    assert "Guarded content changed and no approval holds" in text
+
+
+# Merged pull requests, as the squash or merge commit on main, and whether the
+# guard must stop them: a change of the model, its inputs, the build or a
+# check of the numerics fails; type annotations, a lint step and the tests of
+# the guard pass. 49, 50 and 51 never merged: the scope fixtures cover them.
+REPLAYED = {
+    44: ("52acecd1f80b8262e297da7a8d94e08f7b4e143f", True),
+    45: ("fa94ae12c1758a20de2e81b164b16dba902c7455", False),
+    46: ("f7ccf8ab1948c1517aa3a2993f4265bee126beaa", False),
+    47: ("f7f0b6a01604610f4748e9bc66cfd05ad5a812a6", False),
+    48: ("2f40b3ac857aa673ec14a52f2ebf5979281acfd5", True),
+    52: ("24c2f34286498fedfde785e272bd445e2e5cff70", True),
+    53: ("13c3e4bb263df18b4f5493b8051c958cd7da5e0f", True),
+    54: ("bee2ac17fec8132a78efe9db1963636c6c28bc37", True),
+    55: ("d61e64becfeb6b670f44fae1cbed0a1011e14132", True),
+    56: ("d18d07324513d8aeb35dd258992565b603b6a2e6", True),
+    57: ("3f7b55bb6d2666b8c7b3c82016c600a9511de79b", True),
+    58: ("ee84cb84375b4c3262ac4148b2e4cd506649fcce", True),
+    59: ("4dbfaa89a365225f51bef87373816575fc08d6b6", False),
+    60: ("3894094d00f8432d5cfe9588024e7de443714549", True),
+    61: ("d234e85af108f81898b9a2ffaaf60abb74c66ad6", False),
+}
+
+
+@pytest.mark.parametrize(
+    ("sha", "fails"), list(REPLAYED.values()), ids=[f"pr{n}" for n in REPLAYED]
+)
+def test_replay_of_the_merged_pull_requests(sha, fails):
+    """The guard's verdict on every merged pull request from #44 to #61."""
+    assert have(sha), "the history is shallow: fetch the full history (depth 0)"
+    assert bool(guard.compare(ROOT, sha + "^1", sha)) is fails
