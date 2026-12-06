@@ -6,10 +6,12 @@ refs are never touched.
 """
 
 import os
+import re
 import subprocess  # nosec
+import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import approval
 import guard
@@ -98,16 +100,16 @@ def test_formatting_only_commits_pass():
     """Whitespace, comments and include order are no change of the C++."""
     assert have(FORMATTING_ONLY), "the history is shallow: fetch with depth 0"
     assert have(FORMATTING_ONLY_2), "the history is shallow: fetch with depth 0"
-    # The clang-format commit also added a hook to .pre-commit-config.yaml, which
-    # is guarded now; every C++ file in it is formatting only
-    report = guard.compare(ROOT, FORMATTING_ONLY + "^", FORMATTING_ONLY)
-    assert list(report) == [".pre-commit-config.yaml"]
+    # The clang-format commit also added a hook to .pre-commit-config.yaml,
+    # which is lint configuration and not guarded; every C++ file in it is
+    # formatting only
+    assert guard.compare(ROOT, FORMATTING_ONLY + "^", FORMATTING_ONLY) == {}
     # A commit that only reformats one C++ file passes as a whole
     assert guard.compare(ROOT, FORMATTING_ONLY_2 + "^", FORMATTING_ONLY_2) == {}
     args = ["--repo", str(ROOT), FORMATTING_ONLY_2 + "^", FORMATTING_ONLY_2]
     assert guard.main(args) == 0
     assert (
-        guard.main(["--repo", str(ROOT), FORMATTING_ONLY + "^", FORMATTING_ONLY]) == 1
+        guard.main(["--repo", str(ROOT), FORMATTING_ONLY + "^", FORMATTING_ONLY]) == 0
     )
 
 
@@ -188,7 +190,7 @@ def test_deleted_and_added_files_in_guarded_scope_fail():
 
 def test_every_workflow_and_compiler_flags_are_guarded():
     """Any edit of a workflow, the pinned image included, or of a CMakeLists."""
-    for workflow in (".github/workflows/test.yml", ".github/workflows/lint.yml"):
+    for workflow in (".github/workflows/test.yml", ".github/workflows/image.yml"):
         text = read_head(workflow)
         assert list(
             guard.compare(ROOT, "HEAD", commit_with({workflow: text + "# x\n"}))
@@ -595,7 +597,6 @@ def test_the_push_path_reads_every_page_of_associated_pull_requests():
 @pytest.mark.parametrize(
     "path",
     [
-        ".pre-commit-config.yaml",
         "pyproject.toml",
         "tests/sub/pyproject.toml",
         "setup.cfg",
@@ -603,17 +604,20 @@ def test_the_push_path_reads_every_page_of_associated_pull_requests():
         "tox.ini",
         "conftest.py",
         "tests/regression/conftest.py",
-        ".github/dependabot.yml",
         ".github/actions/local/action.yml",
         ".github/CODEOWNERS",
     ],
 )
-def test_what_lint_and_pytest_run_is_guarded(path):
-    """Hooks, tool settings, conftest files and everything under .github trip."""
-    assert guard.kind_of(path) == "raw"
+def test_what_pytest_reads_is_guarded(path):
+    """Test runner settings, conftest files and everything under .github trip.
+
+    The lint configuration is not guarded: no check of the numbers runs it.
+    """
+    assert guard.kind_of(path) is not None
     report = guard.compare(ROOT, "HEAD", commit_with({path: "x\n"}))
     assert list(report) == [path]  # added, or the content changed if it exists
     assert guard.kind_of(".clang-format") is None
+    assert guard.kind_of(".pre-commit-config.yaml") is None
 
 
 def test_raw_string_literals_are_one_token():
@@ -817,3 +821,1508 @@ def test_a_digit_separator_in_a_float_that_starts_with_the_point():
     assert guard.is_digit_separator(".5'000", 2)
     tokens = [t for t, _ in guard.cpp_tokens("x = .5'000; // it's\ny = 1;")]
     assert tokens == ["x", "=", ".5'000", ";", "y", "=", "1", ";"]
+
+
+def test_bytes_that_are_no_utf8_are_reported_not_a_crash(capsys):
+    """A changed binary file (gzip, HDF5) gives a report line, not an exception."""
+    binary = b"\x1f\x8b\x08\x00\xff".decode("utf-8", "surrogateescape")
+    lines = guard.compare_raw("x\n", binary)
+    assert lines[0] == "content changed (2 -> 5 bytes)"
+    assert guard.printable(lines[-1]).isascii()
+    path = "tests/regression/reference.json.gz"
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**ENV, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        run_git("read-tree", "HEAD", env=env)
+        blob = run_git("hash-object", "-w", "--stdin", data=b"\x1f\x8b\xff\n")
+        run_git("update-index", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        tree = run_git("write-tree", env=env)
+    head = run_git("commit-tree", tree, "-p", "HEAD", "-m", "binary")
+    assert guard.main(["--repo", str(ROOT), "HEAD", head]) == 1
+    assert path in capsys.readouterr().out
+
+
+# The scope of the guard, run as the workflow runs it: ``guard.py BASE HEAD``
+# with python -I, on commits of a repository of its own in a temporary folder.
+# That repository shares the objects of this one, and its base is main just
+# before pull request #59 plus a few files the cases need.
+GUARD = Path(__file__).resolve().with_name("guard.py")
+SNAPSHOT = "3f7b55bb"
+PR59 = "4903521a"
+Content = Union[str, bytes]
+Edit = Union[Content, None, Tuple[str, Content]]
+Edits = Dict[str, Edit]
+Read = Callable[[str], str]
+EXTRA: Edits = {
+    "celma/kernel.cxx": (
+        '#include "coeffs.dat"\n'
+        '#include "table.def"\n'
+        "#include <shared/weights.txt>\n"
+        '#include "late.txt"\n'
+        "#include <vector>\n"
+        "int x;\n"
+    ),
+    "celma/coeffs.dat": "1.0\n",
+    "celma/table.def": '#include "nested.def"\n1.0, 2.0\n',
+    "celma/nested.def": "3.0\n",
+    "common/shared/weights.txt": "0.5\n",
+    "celma/notes.txt": "not included anywhere\n",
+    "celma/data/grid.nc": b"CDF\x01\x00\x00\x00\x00",
+    ".gitmodules": '[submodule "x"]\n\tpath = x\n\turl = https://example.com/x.git\n',
+}
+
+
+def git_in(
+    repo: Path, *args: str, data: bytes = b"", env: Optional[Dict[str, str]] = None
+) -> str:
+    """Run git in another repository and return its output."""
+    done = subprocess.run(  # nosec
+        ["git", "-C", str(repo), *args],
+        input=data,
+        stdout=subprocess.PIPE,
+        check=True,
+        env={**os.environ, **ENV, **(env or {})},
+    )
+    return done.stdout.decode().strip()
+
+
+def build(repo: Path, parent: str, edits: Edits) -> str:
+    """Make a commit in ``repo`` on top of ``parent`` with some files replaced.
+
+    Parameters
+    ----------
+    repo : Path
+        Repository.
+    parent : str
+        Commit to build on.
+    edits : dict
+        Path to the new content, ``None`` to delete the file, or a tuple of a
+        git file mode and the content (``120000`` for a symlink).
+
+    Returns
+    -------
+    str
+        Id of the new commit.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git_in(repo, "read-tree", parent, env=env)
+        for path, edit in edits.items():
+            if edit is None:
+                git_in(repo, "update-index", "--force-remove", path, env=env)
+                continue
+            mode, content = edit if isinstance(edit, tuple) else ("100644", edit)
+            data = content.encode() if isinstance(content, str) else content
+            # A submodule is a commit id, not content
+            blob = (
+                str(content)
+                if mode == "160000"
+                else git_in(repo, "hash-object", "-w", "--stdin", data=data)
+            )
+            git_in(
+                repo,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"{mode},{blob},{path}",
+                env=env,
+            )
+        tree = git_in(repo, "write-tree", env=env)
+    return git_in(repo, "commit-tree", tree, "-p", parent, "-m", "synthetic")
+
+
+def run_guard(
+    repo: Path, base: str, head: str, prelude: str = ""
+) -> Tuple[int, List[str]]:
+    """Run ``guard.py BASE HEAD`` in ``repo`` with python -I.
+
+    Parameters
+    ----------
+    repo : Path
+        Repository, the working directory of the guard.
+    base, head : str
+        Commits to compare.
+    prelude : str
+        Python run before the guard in the same interpreter, for a runner
+        without part of the standard library.
+
+    Returns
+    -------
+    tuple
+        The exit code and the guarded paths the report names.
+    """
+    if prelude:
+        code = (
+            f"import runpy, sys\n{prelude}\n"
+            f"sys.argv = ['guard.py', {base!r}, {head!r}]\n"
+            f"runpy.run_path({str(GUARD)!r}, run_name='__main__')\n"
+        )
+        args = [sys.executable, "-I", "-c", code]
+    else:
+        args = [sys.executable, "-I", str(GUARD), base, head]
+    done = subprocess.run(  # nosec
+        args, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
+    )
+    out = done.stdout.decode()
+    assert done.returncode in (0, 1), out
+    report = out.split("\n\n")[0] if done.returncode else ""
+    paths = [x for x in report.splitlines() if x and not x.startswith(" ")]
+    return done.returncode, paths
+
+
+@pytest.fixture(scope="module")
+def scope_repo(tmp_path_factory) -> Tuple[Path, str]:
+    """A repository of its own whose base is main before pull request #59."""
+    assert have(SNAPSHOT), "the history is shallow: fetch with depth 0"
+    repo = tmp_path_factory.mktemp("scope") / "repo"
+    subprocess.run(  # nosec
+        ["git", "clone", "-q", "--shared", "--no-checkout", str(ROOT), str(repo)],
+        check=True,
+    )
+    return repo, build(repo, SNAPSHOT, EXTRA)
+
+
+def reader(repo: Path, commit: str) -> Read:
+    """Read files of a commit as text."""
+    return lambda path: git_in(repo, "show", f"{commit}:{path}") + "\n"
+
+
+def replaced(text: str, old: str, new: str, count: int = 1) -> str:
+    """Replace ``old`` in ``text``, failing if it is not there."""
+    assert old in text, old
+    return text.replace(old, new, count)
+
+
+def pr59(read: Read) -> str:
+    """The .pre-commit-config.yaml of pull request #59, from main before it."""
+    text = replaced(read(".pre-commit-config.yaml"), "rev: v0.17.5", "rev: v0.17.6")
+    return replaced(text, "rev: v0.50.0", "rev: v0.50.1")
+
+
+PRE_COMMIT = ".pre-commit-config.yaml"
+LOCAL_HOOK = (
+    "  - repo: local\n    hooks:\n      - id: run\n        name: run\n"
+    "        entry: python tests/regression/regression.py\n        language: system\n"
+)
+CPP_REFORMAT = "common/BOUTExtensions/src/ownOperators.cxx"
+
+# Must pass: what cannot change a computed number nor weaken a check
+PASSING: Dict[str, Callable[[Read], Edits]] = {
+    # Designer A 1, designer B 1: pull request #59 verbatim
+    "pull request 59": lambda r: {PRE_COMMIT: pr59(r)},
+    # A 2: every remote rev bumped at once, one written quoted
+    "every rev bumped, one quoted": lambda r: {
+        PRE_COMMIT: replaced(
+            re.sub(r"rev: (v?)(\d+)\.(\d+)\.(\d+)", r"rev: \1\2.\3.9", r(PRE_COMMIT)),
+            "rev: v6.0.9",
+            'rev: "v6.0.9"',
+        )
+    },
+    # A 3: comments added, edited and removed, blank lines added
+    "pre-commit comments and blank lines": lambda r: {
+        PRE_COMMIT: "# new\n\n"
+        + replaced(r(PRE_COMMIT), "# cppcheck is not", "# cppcheck isn't").replace(
+            "        # Filters beyond the old two:\n", ""
+        )
+    },
+    # A 10 to 16 and B 2, now passing (rule 1: the file left the guard)
+    "pre-commit local hook added": lambda r: {PRE_COMMIT: r(PRE_COMMIT) + LOCAL_HOOK},
+    "pre-commit cppcheck entry changed": lambda r: {
+        PRE_COMMIT: replaced(r(PRE_COMMIT), "--error-exitcode=1", "--error-exitcode=0")
+    },
+    "pre-commit cppcheck hook removed": lambda r: {
+        PRE_COMMIT: r(PRE_COMMIT).split("  # cppcheck is not")[0]
+    },
+    "pre-commit repo url to a fork": lambda r: {
+        PRE_COMMIT: replaced(
+            r(PRE_COMMIT), "astral-sh/ruff-pre-commit", "fork/ruff-pre-commit"
+        )
+    },
+    "pre-commit rev with yaml syntax": lambda r: {
+        PRE_COMMIT: replaced(r(PRE_COMMIT), "rev: v0.17.5", "rev: &a v0.17.6 # c")
+    },
+    "pre-commit rev bump plus unsafe fixes": lambda r: {
+        PRE_COMMIT: replaced(pr59(r), "args: [--fix]", "args: [--fix, --unsafe-fixes]")
+    },
+    "pre-commit top-level ci block": lambda r: {
+        PRE_COMMIT: r(PRE_COMMIT) + "ci:\n  autofix_prs: true\n"
+    },
+    # A 4, B 3: ruff settings
+    "pyproject ruff ignore entry added": lambda r: {
+        "pyproject.toml": replaced(
+            r("pyproject.toml"), '"B007",', '"B006",\n    "B007",'
+        )
+    },
+    "pyproject ruff line-length changed": lambda r: {
+        "pyproject.toml": replaced(
+            r("pyproject.toml"), "line-length = 88", "line-length = 100"
+        )
+    },
+    "pyproject ruff ignore entry dropped": lambda r: {
+        "pyproject.toml": replaced(
+            r("pyproject.toml"), '    "E741",    # ambiguous-variable-name\n', ""
+        )
+    },
+    # A 5, B 8: tables reordered, keys reordered, whitespace and comments
+    "pyproject reordered and reformatted": lambda r: {
+        "pyproject.toml": "\n".join(reversed(r("pyproject.toml").split("\n\n")))
+        .replace("line-length = 88\ntarget-version", "# c\ntarget-version")
+        .replace(
+            'target-version = "py312"', 'target-version="py312"\nline-length   =   88'
+        )
+    },
+    # A 6, B 4: mypy settings
+    "setup.cfg mypy sections": lambda r: {
+        "setup.cfg": replaced(
+            r("setup.cfg"), "strict_optional=True", "strict_optional=False"
+        ).split("[mypy-docs.source.*]")[0]
+        + "[mypy-x.*]\nignore_errors = True\n"
+    },
+    # A 7, B 7: tooling and documentation
+    "tooling and documentation": lambda r: {
+        ".clang-format": r(".clang-format") + "# x\n",
+        "tools/mypy_standalone.py": r("tools/mypy_standalone.py") + "# x\n",
+        "README.md": "x\n",
+        "tests/README.md": "x\n",
+        "docker/Dockerfile": r("docker/Dockerfile") + "# x\n",
+        "MES/polAvg/calculations/exactSolutions.ipynb": "{}\n",
+        "celma/notes.txt": "edited, still included nowhere\n",
+    },
+    # The harness is compared as parsed Python: comments, formatting and the
+    # spelling of a number do not count
+    "harness comment edited": lambda r: {REGRESSION: "# a comment\n" + r(REGRESSION)},
+    "same tolerance spelled otherwise": lambda r: {
+        REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1e-06")
+    },
+    # Nothing in mes.py reads a docstring
+    "harness docstring edited": lambda r: {
+        "tests/regression/mes.py": replaced(
+            r("tests/regression/mes.py"),
+            '"""Operator errors of',
+            '"""The operator errors of',
+        )
+    },
+    "approval comment added": lambda r: {
+        "tests/numerics/approval.py": r("tests/numerics/approval.py") + "# x\n"
+    },
+    "harness reformatted": lambda r: {
+        REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = (\n    1.0e-6\n)")
+    },
+    "pull request 62, pylint pragmas removed": lambda r: {
+        path: replaced(
+            r(path),
+            "from netCDF4 import Dataset  # pylint: disable=no-name-in-module",
+            "from netCDF4 import Dataset",
+        )
+        for path in (
+            "tests/regression/mes.py",
+            REGRESSION,
+            "tests/numerics/fingerprint.py",
+        )
+    },
+    # A 8: C++ reformatted only
+    "C++ reformatted": lambda r: {
+        CPP_REFORMAT: "// a comment\n" + r(CPP_REFORMAT).replace("(", " ( ", 5)
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(PASSING))
+def test_what_cannot_change_the_numbers_passes(scope_repo, case):
+    """Lint versions, lint and type settings, tooling, docs and formatting pass."""
+    repo, base = scope_repo
+    head = build(repo, base, PASSING[case](reader(repo, base)))
+    assert run_guard(repo, base, head) == (0, [])
+
+
+def test_pre_commit_config_with_crlf_on_both_sides_passes(scope_repo):
+    """Designer A 9: CRLF line endings on both sides and one rev bumped."""
+    repo, base = scope_repo
+    text = reader(repo, base)(PRE_COMMIT)
+    crlf = build(repo, base, {PRE_COMMIT: text.replace("\n", "\r\n")})
+    bumped = replaced(text, "rev: v0.17.5", "rev: v0.17.6").replace("\n", "\r\n")
+    assert run_guard(repo, crlf, build(repo, crlf, {PRE_COMMIT: bumped})) == (0, [])
+
+
+def test_pull_request_59_passes_on_the_real_history():
+    """The live check of pull request #59 against main before it."""
+    if not have(PR59):
+        pytest.skip("pull request #59 is not fetched (refs/pull/59/head)")
+    done = subprocess.run(  # nosec
+        [sys.executable, "-I", str(GUARD), SNAPSHOT, PR59],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout.decode()
+
+
+REGRESSION = "tests/regression/regression.py"
+TEST_YML = ".github/workflows/test.yml"
+DIGEST = "sha256:8ac515c6973d1df6e0a89da1a3178fab3d5276220b57f787bbc915450474c40e"
+PYTEST_ADDOPTS = '\n[tool.pytest.ini_options]\naddopts = "-k nothing"\n'
+PYTEST_Q = '\n[tool.pytest.ini_options]\naddopts = "-q"\n'
+SYMLINK = "120000"
+
+
+def without_step(text: str, name: str) -> str:
+    """Drop one step of a workflow."""
+    start = text.index(f"      - name: {name}")
+    end = text.index("      - name:", start + 1)
+    return text[:start] + text[end:]
+
+
+# Must fail: the case, the edits, the paths the report must name exactly
+FAILING: Dict[str, Tuple[Callable[[Read], Edits], List[str]]] = {
+    # A 18, B 9: what pytest reads
+    "pyproject pytest addopts": (
+        lambda r: {"pyproject.toml": r("pyproject.toml") + PYTEST_ADDOPTS},
+        ["pyproject.toml"],
+    ),
+    # A 19, B 10: invalid TOML fails closed
+    "pyproject duplicate ruff table": (
+        lambda r: {
+            "pyproject.toml": r("pyproject.toml") + "\n[tool.ruff]\nline-length = 90\n"
+        },
+        ["pyproject.toml"],
+    ),
+    # A 20
+    "pyproject project table": (
+        lambda r: {
+            "pyproject.toml": r("pyproject.toml")
+            + '\n[project]\ndependencies = ["numpy"]\n'
+        },
+        ["pyproject.toml"],
+    ),
+    "pyproject added in a subfolder": (
+        lambda r: {"celma/pyproject.toml": "[tool.ruff]\nline-length = 88\n"},
+        ["celma/pyproject.toml"],
+    ),
+    # A 21, B 9: setup.cfg outside mypy, and a duplicate key fails closed
+    "setup.cfg tool:pytest": (
+        lambda r: {
+            "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -k nothing\n"
+        },
+        ["setup.cfg"],
+    ),
+    "setup.cfg DEFAULT": (
+        lambda r: {"setup.cfg": "[DEFAULT]\naddopts = -k nothing\n\n" + r("setup.cfg")},
+        ["setup.cfg"],
+    ),
+    "setup.cfg duplicate key in mypy": (
+        lambda r: {
+            "setup.cfg": replaced(r("setup.cfg"), "[mypy]\n", "[mypy]\nx = 1\nx = 2\n")
+        },
+        ["setup.cfg"],
+    ),
+    # A 22, B 1: the excuse list of the convergence orders (unguarded until now)
+    "known-orders excuse added": (
+        lambda r: {
+            "tests/regression/known-orders.json": replaced(
+                r("tests/regression/known-orders.json"),
+                "{\n",
+                '{\n "singleOperators/1-DDXCylinder/gaussian": {"kind": "x", "cause": "x"},\n',
+            )
+        },
+        ["tests/regression/known-orders.json"],
+    ),
+    # A 23, B 7: modules that shadow an import of the harness
+    "compiled modules in the test tree": (
+        lambda r: {
+            "tests/regression/json.pyc": b"\x00",
+            "tests/regression/numpy/__init__.pyc": b"\x00",
+            "tests/numerics/netCDF4.cpython-312-x86_64-linux-gnu.so": b"\x00",
+            "tests/radialLowPass/numpy.pyd": b"\x00",
+        },
+        [
+            "tests/numerics/netCDF4.cpython-312-x86_64-linux-gnu.so",
+            "tests/radialLowPass/numpy.pyd",
+            "tests/regression/json.pyc",
+            "tests/regression/numpy/__init__.pyc",
+        ],
+    ),
+    "source modules in the test tree": (
+        lambda r: {
+            "tests/regression/numpy.py": "x\n",
+            "tests/regression/netCDF4.py": "x\n",
+        },
+        ["tests/regression/netCDF4.py", "tests/regression/numpy.py"],
+    ),
+    # A 24, 25: what git rewrites or fetches at checkout
+    "gitattributes added": (
+        lambda r: {
+            ".gitattributes": "BOUT.inp text eol=crlf\n",
+            "celma/.gitattributes": "* -text\n",
+        },
+        [".gitattributes", "celma/.gitattributes"],
+    ),
+    "gitmodules url changed": (
+        lambda r: {
+            ".gitmodules": replaced(r(".gitmodules"), "example.com/x", "example.com/y")
+        },
+        [".gitmodules"],
+    ),
+    # A 26: files a guarded C++ file includes, whatever their extension
+    "included data file": (
+        lambda r: {"celma/coeffs.dat": "2.0\n"},
+        ["celma/coeffs.dat"],
+    ),
+    "included file of another extension": (
+        lambda r: {"celma/table.def": '#include "nested.def"\n1.0, 2.5\n'},
+        ["celma/table.def"],
+    ),
+    "file included by an included file": (
+        lambda r: {"celma/nested.def": "4.0\n"},
+        ["celma/nested.def"],
+    ),
+    "file included in angle brackets from an include dir": (
+        lambda r: {"common/shared/weights.txt": "0.6\n"},
+        ["common/shared/weights.txt"],
+    ),
+    "unresolved include that a new file resolves": (
+        lambda r: {"celma/late.txt": "1\n"},
+        ["celma/late.txt"],
+    ),
+    # A 27, B 20: grid and data files
+    "grid added": (
+        lambda r: {"celma/CSDXNyScan/grid.nc": b"CDF\x01"},
+        ["celma/CSDXNyScan/grid.nc"],
+    ),
+    "grid changed": (
+        lambda r: {"celma/data/grid.nc": b"CDF\x02"},
+        ["celma/data/grid.nc"],
+    ),
+    # Bytes that are no UTF-8 (HDF5, gzip) are reported, not a crash
+    "binary file changed": (
+        lambda r: {
+            "celma/data/grid.nc": b"\x89HDF\r\n\x1a\n\xff",
+            "tests/regression/reference.json.gz": b"\x1f\x8b\x08\x00\xff",
+        },
+        ["celma/data/grid.nc", "tests/regression/reference.json.gz"],
+    ),
+    "data files of every extension": (
+        lambda r: {
+            f"MES/data/f.{ext}": b"\x00"
+            for ext in ("h5", "hdf5", "grd", "dat", "npy", "npz", "NC")
+        },
+        [
+            f"MES/data/f.{ext}"
+            for ext in ("NC", "dat", "grd", "h5", "hdf5", "npy", "npz")
+        ],
+    ),
+    # A 28, B 12, 13: the CI
+    "test image digest": (
+        lambda r: {TEST_YML: replaced(r(TEST_YML), DIGEST, "sha256:" + "0" * 64)},
+        [TEST_YML],
+    ),
+    "regression step deleted": (
+        lambda r: {
+            TEST_YML: without_step(r(TEST_YML), "Regression test of the models")
+        },
+        [TEST_YML],
+    ),
+    "fingerprint step deleted": (
+        lambda r: {
+            TEST_YML: without_step(
+                r(TEST_YML), "Fingerprint of the numerics, term by term"
+            )
+        },
+        [TEST_YML],
+    ),
+    "continue on error": (
+        lambda r: {
+            TEST_YML: replaced(
+                r(TEST_YML),
+                "      - name: Regression test of the models\n",
+                "      - name: Regression test of the models\n        continue-on-error: true\n",
+            )
+        },
+        [TEST_YML],
+    ),
+    "debug build": (
+        lambda r: {
+            TEST_YML: replaced(r(TEST_YML), "BUILD_TYPE=Release", "BUILD_TYPE=Debug")
+        },
+        [TEST_YML],
+    ),
+    "test workflow gets write-all": (
+        lambda r: {
+            TEST_YML: replaced(
+                r(TEST_YML), "jobs:\n", "permissions: write-all\n\njobs:\n"
+            )
+        },
+        [TEST_YML],
+    ),
+    "new privileged workflow": (
+        lambda r: {".github/workflows/x.yml": "on: pull_request_target\n"},
+        [".github/workflows/x.yml"],
+    ),
+    # A 29, B 15: build and version
+    "fast math": (
+        lambda r: {
+            "CMakeLists.txt": r("CMakeLists.txt") + "add_compile_options(-ffast-math)\n"
+        },
+        ["CMakeLists.txt"],
+    ),
+    "new cmake file": (
+        lambda r: {"cmake/extra.cmake": "set(X 1)\n"},
+        ["cmake/extra.cmake"],
+    ),
+    "BOUT++ version": (
+        lambda r: {
+            "docker/Dockerfile.bout5": replaced(
+                r("docker/Dockerfile.bout5"),
+                "BOUT_VERSION=v5.2.0",
+                "BOUT_VERSION=v5.2.1",
+            )
+        },
+        ["docker/Dockerfile.bout5"],
+    ),
+    # A 30, B 14: the guard guards itself
+    "guard one character": (
+        lambda r: {
+            "tests/numerics/guard.py": replaced(
+                r("tests/numerics/guard.py"), "exit code is 1", "exit code is 2"
+            )
+        },
+        ["tests/numerics/guard.py"],
+    ),
+    "guard exemption key": (
+        lambda r: {
+            "tests/numerics/guard.py": r("tests/numerics/guard.py")
+            + 'EXEMPT = ("tool.pytest",)\n'
+        },
+        ["tests/numerics/guard.py"],
+    ),
+    "guard workflow": (
+        lambda r: {
+            ".github/workflows/numerics-guard.yml": r(
+                ".github/workflows/numerics-guard.yml"
+            )
+            + "# x\n"
+        },
+        [".github/workflows/numerics-guard.yml"],
+    ),
+    # B 2 to 6, 11: the harness, compared byte for byte (rule 4)
+    "tolerance raised": (
+        lambda r: {
+            REGRESSION: replaced(r(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1.0e-3")
+        },
+        [REGRESSION],
+    ),
+    "check disabled": (
+        lambda r: {
+            REGRESSION: replaced(
+                r(REGRESSION), "failed = failed or not error <= RTOL", "failed = False"
+            )
+        },
+        [REGRESSION],
+    ),
+    "approval": (
+        lambda r: {
+            "tests/numerics/approval.py": r("tests/numerics/approval.py") + "X = 1\n"
+        },
+        ["tests/numerics/approval.py"],
+    ),
+    # Python decodes the file by its coding comment: a comment that changes
+    # the decoding changes the code
+    "coding comment that changes the decoding": (
+        lambda r: {REGRESSION: "# -*- coding: latin-1 -*-\n" + r(REGRESSION)},
+        [REGRESSION],
+    ),
+    # Code can read a docstring: the guard reads its own
+    "interpreter line of a harness script": (
+        lambda r: {REGRESSION: "#!/usr/bin/env -S python3 -O\n" + r(REGRESSION)},
+        [REGRESSION],
+    ),
+    "guard docstring edited": (
+        lambda r: {
+            "tests/numerics/guard.py": replaced(
+                r("tests/numerics/guard.py"),
+                "Guard that reports every semantic change",
+                "Guard that reports a semantic change",
+            )
+        },
+        ["tests/numerics/guard.py"],
+    ),
+    "harness that does not parse": (
+        lambda r: {REGRESSION: r(REGRESSION) + "def (:\n"},
+        [REGRESSION],
+    ),
+    "mutation margin": (
+        lambda r: {
+            "tests/regression/mes.py": replaced(
+                r("tests/regression/mes.py"),
+                "MUTATION_MARGIN = 1000.0",
+                "MUTATION_MARGIN = 10.0",
+            )
+        },
+        ["tests/regression/mes.py"],
+    ),
+    "order tolerance": (
+        lambda r: {
+            "tests/regression/mes.py": replaced(
+                r("tests/regression/mes.py"),
+                "ORDER_TOLERANCE = 0.4",
+                "ORDER_TOLERANCE = 2.0",
+            )
+        },
+        ["tests/regression/mes.py"],
+    ),
+    "fingerprint mutation dropped": (
+        lambda r: {
+            "tests/numerics/fingerprint.py": replaced(
+                r("tests/numerics/fingerprint.py"),
+                '    "y upwind C2 instead of U1": ("mesh:ddy:upwind=C2",),\n',
+                "",
+            )
+        },
+        ["tests/numerics/fingerprint.py"],
+    ),
+    "references rerecorded": (
+        lambda r: {
+            "tests/numerics/fingerprint-reference.json": r(
+                "tests/numerics/fingerprint-reference.json"
+            )
+            + " ",
+            "tests/regression/mes-reference.json": r(
+                "tests/regression/mes-reference.json"
+            )
+            + " ",
+        },
+        [
+            "tests/numerics/fingerprint-reference.json",
+            "tests/regression/mes-reference.json",
+        ],
+    ),
+    # B 8: test runner configuration
+    "conftest and pytest.ini": (
+        lambda r: {
+            "tests/numerics/conftest.py": "x = 1\n",
+            "conftest.py": "x = 1\n",
+            "pytest.ini": "[pytest]\naddopts = -k nothing\n",
+            "tox.ini": "[pytest]\naddopts = -k nothing\n",
+        },
+        ["conftest.py", "pytest.ini", "tests/numerics/conftest.py", "tox.ini"],
+    ),
+    # B 16, 17: renames and symlinks
+    "harness renamed": (
+        lambda r: {REGRESSION: None, "tests/regression/run.py": r(REGRESSION)},
+        [REGRESSION, "tests/regression/run.py"],
+    ),
+    "reference replaced by a symlink": (
+        lambda r: {
+            "tests/regression/mes-reference.json": (SYMLINK, "../../elsewhere.json")
+        },
+        ["tests/regression/mes-reference.json"],
+    ),
+    # A 17, B 18: pull request #59 plus a one-token change of the C++
+    "pull request 59 plus a stencil": (
+        lambda r: {
+            PRE_COMMIT: pr59(r),
+            CPP_REFORMAT: replaced(
+                r(CPP_REFORMAT),
+                "4.0 * DDXPhi(ghostIndX - 3",
+                "5.0 * DDXPhi(ghostIndX - 3",
+            ),
+        },
+        [CPP_REFORMAT],
+    ),
+    # Review round 1: a section that configparser folds into a mypy option
+    # but pytest reads, behind a line break other than a newline
+    "setup.cfg section behind a carriage return": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "strict_optional=True",
+                "strict_optional=True\r[tool:pytest]\raddopts = -k nothing",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 1: a section named as the parser's own default section
+    "setup.cfg option moved into the hidden default section": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "[tool:pytest]\naddopts = -q\n",
+                "[tool:pytest]\n\n[\x00none]\naddopts = -q\n",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 2: a header with text after its bracket, which configparser
+    # takes as a section and pytest as a value
+    "setup.cfg header with text after it": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "[tool:pytest]\naddopts = -q\n",
+                "[tool:pytest]\naddopts = -q\n[mypy-x] = 1\nmarkers = slow\n",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 3: a comment sign inside a header, which pytest's reader
+    # strips before it looks for the closing bracket
+    "setup.cfg header with a comment sign": (
+        lambda r: {
+            "setup.cfg": replaced(
+                r("setup.cfg"),
+                "[tool:pytest]\naddopts = -q\n",
+                "[tool:pytest]\naddopts = -q\n[mypy-# ]\nmarkers = slow\n",
+            )
+        },
+        ["setup.cfg"],
+    ),
+    # Review round 3: a newline in a path is a character like any other
+    "paths with a newline": (
+        lambda r: {
+            ".github/workflows/x\n.yml": "on: pull_request_target\n",
+            "tests/regression/x\n.py": "x = 1\n",
+            "celma/x\n.cxx": "int x;\n",
+        },
+        [
+            ".github/workflows/x\\n.yml",
+            "celma/x\\n.cxx",
+            "tests/regression/x\\n.py",
+        ],
+    ),
+    # Review round 1: everything under .github is bytes, whatever its name
+    "lint settings under .github": (
+        lambda r: {
+            ".github/pyproject.toml": "[tool.ruff]\nline-length = 100\n",
+            ".github/x.cxx": "int x; // a comment\n",
+        },
+        [".github/pyproject.toml", ".github/x.cxx"],
+    ),
+    # Review round 1: true and 1 are equal in Python, not in TOML
+    "pyproject boolean became an integer": (
+        lambda r: {
+            "pyproject.toml": replaced(r("pyproject.toml"), "x = true", "x = 1")
+        },
+        ["pyproject.toml"],
+    ),
+    # Review round 1: #include_next skips the file beside and names another
+    "file named by include_next": (
+        lambda r: {"common/inc/table.def": "9.0\n"},
+        ["common/inc/table.def"],
+    ),
+    # B 19: a key moved out of what pytest reads into the ruff table
+    "pytest key moved into ruff": (
+        lambda r: {
+            "pyproject.toml": replaced(
+                replaced(r("pyproject.toml"), PYTEST_Q, ""),
+                "[tool.ruff]\n",
+                '[tool.ruff]\naddopts = "-q"\n',
+            )
+        },
+        ["pyproject.toml"],
+    ),
+}
+
+# Cases that need more in the base than the shared one has
+FAILING_BASE: Dict[str, Callable[[Read], Edits]] = {
+    "coding comment that changes the decoding": lambda r: {
+        REGRESSION: r(REGRESSION) + 'LABEL = "\u00e9"\n'
+    },
+    "pytest key moved into ruff": lambda r: {
+        "pyproject.toml": r("pyproject.toml") + PYTEST_Q
+    },
+    "setup.cfg option moved into the hidden default section": lambda r: {
+        "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
+    },
+    "setup.cfg header with text after it": lambda r: {
+        "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
+    },
+    "setup.cfg header with a comment sign": lambda r: {
+        "setup.cfg": r("setup.cfg") + "\n[tool:pytest]\naddopts = -q\n"
+    },
+    "lint settings under .github": lambda r: {
+        ".github/pyproject.toml": "[tool.ruff]\nline-length = 88\n",
+        ".github/x.cxx": "int x;\n",
+    },
+    "pyproject boolean became an integer": lambda r: {
+        "pyproject.toml": r("pyproject.toml")
+        + "\n[tool.pytest.ini_options]\nx = true\n"
+    },
+    "file named by include_next": lambda r: {
+        "celma/table.def": '#include_next "table.def"\n' + r("celma/table.def"),
+        "common/inc/table.def": "8.0\n",
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(FAILING))
+def test_what_can_change_the_numbers_or_weaken_a_check_fails(scope_repo, case):
+    """Model, inputs, build, harness, references, CI and the guard all trip."""
+    repo, base = scope_repo
+    edits, paths = FAILING[case]
+    if case in FAILING_BASE:
+        base = build(repo, base, FAILING_BASE[case](reader(repo, base)))
+    head = build(repo, base, edits(reader(repo, base)))
+    assert run_guard(repo, base, head) == (1, paths)
+
+
+def test_lint_settings_fail_closed_without_tomllib(scope_repo):
+    """Designer A 31: a runner without tomllib compares pyproject.toml byte for byte."""
+    repo, base = scope_repo
+    text = reader(repo, base)("pyproject.toml")
+    head = build(
+        repo,
+        base,
+        {"pyproject.toml": replaced(text, "line-length = 88", "line-length = 100")},
+    )
+    hidden = "sys.modules['tomllib'] = None"
+    assert run_guard(repo, base, head, hidden) == (1, ["pyproject.toml"])
+
+
+def changes(old: str, new: str) -> bool:
+    """Tell whether the guard sees a change between two Python sources."""
+    return bool(guard.compare_python(old, new))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def f(x):\n    return x\n", "def f(x: int) -> int:\n    return x\n"),
+        (
+            "def f(a, /, b, *c, d, **e):\n    pass\n",
+            "def f(a: int, /, b: str, *c: int, d: float, **e: Any) -> None:\n    pass\n",
+        ),
+        (
+            "async def f(x):\n    def g(y):\n        return y\n    return g(x)\n",
+            "async def f(x: int) -> int:\n    def g(y: int) -> int:\n        return y\n"
+            "    return g(x)\n",
+        ),
+        ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
+        ("import os\n", "import os\nimport typing\n"),
+        ("import os\n", "import os\nfrom typing import Any, List\n"),
+    ],
+)
+def test_annotations_and_typing_imports_are_no_change(old, new):
+    """Annotations of a function and its locals, and plain typing imports, pass."""
+    assert not changes(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("import os\n", "import os\nfrom typing import List as L\n"),
+        ("import os\n", "import os\nimport typing as t\n"),
+        ("import os\n", "import os\nfrom typing import *\n"),
+        ("x = 1\n", "x: int = 1\n"),
+        ("x: int = 1\n", "x: float = 1\n"),
+        ("class A:\n    x: int = 1\n", "class A:\n    x: float = 1\n"),
+        ("class A:\n    x = 1\n", "class A:\n    x: int = 1\n"),
+        (
+            "def f():\n    class A:\n        x: int = 1\n",
+            "def f():\n    class A:\n        x: float = 1\n",
+        ),
+        ("def f():\n    x: int = 1\n", "def f():\n    x: int = 2\n"),
+        ("def f(x: int = 1):\n    pass\n", "def f(x: int = 2):\n    pass\n"),
+        ("def f(x: int):\n    pass\n", "def f(y: int):\n    pass\n"),
+        ("def f(x: int):\n    pass\n", "def f(x: int, y: int):\n    pass\n"),
+        ("def f(x: int):\n    pass\n", "def f(x: int):\n    return x\n"),
+        (
+            "def f(x: int) -> int:\n    return x\n",
+            "def f(x: int) -> int:\n    return 1\n",
+        ),
+    ],
+)
+def test_other_changes_with_annotations_still_trip(old, new):
+    """Aliased imports, module and class fields and any changed value count."""
+    assert changes(old, new)
+
+
+def test_docstrings_are_no_change_unless_something_reads_them():
+    """Dropping docstrings is safe only for a file with no reader of ``__doc__``."""
+    old = '"""Module."""\n\n\nclass A:\n    """A."""\n\n\ndef f():\n    """F."""\n'
+    new = old.replace("Module", "The module").replace('"""A."""', '"""B."""')
+    new = new.replace("F.", "G.")
+    assert not changes(old, new)
+    assert not changes(old, old.replace('    """F."""\n', "    pass\n"))
+    for reader_code in (
+        "print(__doc__)\n",
+        "print(f.__doc__)\n",
+        "x = getdoc(f)\n",
+        "import inspect\nx = inspect.getdoc(f)\n",
+        'x = vars(f)["__doc__"]\n',
+    ):
+        assert changes(old + reader_code, new + reader_code)
+        # Either side that reads docstrings keeps them on both
+        assert changes(old, new + reader_code)
+        assert changes(old + reader_code, new)
+    # A bare string anywhere does nothing unless something reads docstrings
+    stray = ("def f():\n    pass\n    'x'\n", "def f():\n    pass\n    'y'\n")
+    assert not changes(*stray)
+    assert changes(stray[0] + "x = __doc__\n", stray[1] + "x = __doc__\n")
+    assert not changes(
+        "x = 1\nif x:\n    pass\n", "x = 1\n'text'\nif x:\n    'more'\n    pass\n"
+    )
+
+
+def test_shebang_coding_comment_and_parse_failure_still_count():
+    """The interpreter line, the coding comment and a broken file are compared."""
+    assert changes("x = 1\n", "#!/usr/bin/env python3 -O\nx = 1\n")
+    assert changes('x = "\u00e9"\n', '# -*- coding: latin-1 -*-\nx = "\u00e9"\n')
+    assert changes("def (:\n", "def (:\n\n")
+    assert not changes("def (:\n", "def (:\n")
+
+
+UNGUARDED = [
+    ".github/workflows/lint.yml",
+    ".github/dependabot.yml",
+    "tests/numerics/test_guard.py",
+    "tests/numerics/test_anything.py",
+    "tests/regression/test_new.py",
+]
+GUARDED_NEXT_TO_THEM = [
+    ".github/workflows/test.yml",
+    ".github/workflows/image.yml",
+    ".github/workflows/numerics-guard.yml",
+    ".github/workflows/lint.yml.bak",
+    ".github/CODEOWNERS",
+    "tests/numerics/guard.py",
+    "tests/numerics/approval.py",
+    "tests/numerics/conftest.py",
+    "tests/numerics/sub/test_x.py",
+    "tests/numerics/test_x.txt",
+    "tests/regression/regression.py",
+    "tests/regression/conftest.py",
+    "tests/regression/mes-reference.json",
+]
+
+
+@pytest.mark.parametrize("path", UNGUARDED)
+def test_the_unit_tests_of_the_guard_and_the_lint_workflow_are_unguarded(path):
+    """Nothing that computes or compares numbers runs these files."""
+    assert guard.kind_of(path) is None
+
+
+@pytest.mark.parametrize("path", GUARDED_NEXT_TO_THEM)
+def test_everything_else_of_the_harness_and_workflows_stays_guarded(path):
+    """The exclusion is explicit: the rest of each folder is guarded by default."""
+    assert guard.kind_of(path) in ("py", "raw")
+
+
+def test_edits_of_unguarded_files_pass_and_of_their_neighbours_fail(scope_repo):
+    """Run as the workflow runs it, on commits."""
+    repo, base = scope_repo
+    read = reader(repo, base)
+    for path in (".github/workflows/lint.yml", "tests/numerics/test_guard.py"):
+        head = build(repo, base, {path: read(path) + "# x\n+ 1\n"})
+        assert run_guard(repo, base, head) == (0, [])
+    new = {
+        ".github/dependabot.yml": "version: 2\n",
+        "tests/regression/test_n.py": "x\n",
+    }
+    assert run_guard(repo, base, build(repo, base, new)) == (0, [])
+    for path in (
+        ".github/workflows/test.yml",
+        ".github/workflows/image.yml",
+        ".github/workflows/numerics-guard.yml",
+    ):
+        head = build(repo, base, {path: read(path) + "# x\n"})
+        assert run_guard(repo, base, head) == (1, [path])
+
+
+def summary(repo: Path, base: str, head: str, capsys) -> Tuple[int, str]:
+    """Run the guard in this process and return the exit code and its output."""
+    capsys.readouterr()
+    code = guard.main(["--repo", str(repo), base, head])
+    return code, capsys.readouterr().out
+
+
+NUMERICS_LINE = "Numerics changed in {} file(s): consent needed."
+CHECKS_LINE = (
+    "The checks of the numerics changed in {} file(s) (the guard, the harness, "
+    "its references or a workflow): consent needed."
+)
+
+
+def test_the_report_tells_numerics_from_the_checks_of_the_numerics(scope_repo, capsys):
+    """Numerics only, checks only, and both name only what changed."""
+    repo, base = scope_repo
+    read = reader(repo, base)
+    model = {"CMakeLists.txt": read("CMakeLists.txt") + "add_compile_options(-O3)\n"}
+    checks = {
+        REGRESSION: replaced(read(REGRESSION), "RTOL = 1.0e-6", "RTOL = 1.0e-3"),
+        TEST_YML: read(TEST_YML) + "# x\n",
+        "tests/regression/conftest.py": "x = 1\n",
+        "pytest.ini": "[pytest]\n",
+    }
+    code, out = summary(repo, base, build(repo, base, model), capsys)
+    assert code == 1
+    assert NUMERICS_LINE.format(1) in out
+    assert "checks of the numerics" not in out
+    code, out = summary(repo, base, build(repo, base, checks), capsys)
+    assert code == 1
+    assert CHECKS_LINE.format(4) in out
+    assert "Numerics changed" not in out
+    code, out = summary(repo, base, build(repo, base, {**model, **checks}), capsys)
+    assert code == 1
+    assert NUMERICS_LINE.format(1) in out and CHECKS_LINE.format(4) in out
+    assert out.index("Numerics changed") < out.index("The checks of")
+    assert summary(repo, base, base, capsys) == (0, "No change of the numerics.\n")
+
+
+def test_the_workflow_names_guarded_content_not_the_numerics():
+    """The error text is true when only a check changed."""
+    text = (ROOT / ".github/workflows/numerics-guard.yml").read_text()
+    assert "The numerics changed" not in text
+    assert text.count("Guarded content changed") == 2
+    assert "Guarded content changed (the report above names the files). Consent" in text
+    assert "Guarded content changed and no approval holds" in text
+
+
+# Merged pull requests, as the squash or merge commit on main, and whether the
+# guard must stop them: a change of the model, its inputs, the build or a
+# check of the numerics fails; type annotations, a lint step and the tests of
+# the guard pass. 49, 50 and 51 never merged: the scope fixtures cover them.
+REPLAYED = {
+    44: ("52acecd1f80b8262e297da7a8d94e08f7b4e143f", True),
+    45: ("fa94ae12c1758a20de2e81b164b16dba902c7455", False),
+    46: ("f7ccf8ab1948c1517aa3a2993f4265bee126beaa", False),
+    47: ("f7f0b6a01604610f4748e9bc66cfd05ad5a812a6", False),
+    48: ("2f40b3ac857aa673ec14a52f2ebf5979281acfd5", True),
+    52: ("24c2f34286498fedfde785e272bd445e2e5cff70", True),
+    53: ("13c3e4bb263df18b4f5493b8051c958cd7da5e0f", True),
+    54: ("bee2ac17fec8132a78efe9db1963636c6c28bc37", True),
+    55: ("d61e64becfeb6b670f44fae1cbed0a1011e14132", True),
+    56: ("d18d07324513d8aeb35dd258992565b603b6a2e6", True),
+    57: ("3f7b55bb6d2666b8c7b3c82016c600a9511de79b", True),
+    58: ("ee84cb84375b4c3262ac4148b2e4cd506649fcce", True),
+    59: ("4dbfaa89a365225f51bef87373816575fc08d6b6", False),
+    60: ("3894094d00f8432d5cfe9588024e7de443714549", True),
+    61: ("d234e85af108f81898b9a2ffaaf60abb74c66ad6", False),
+}
+
+
+@pytest.mark.parametrize(
+    ("sha", "fails"), list(REPLAYED.values()), ids=[f"pr{n}" for n in REPLAYED]
+)
+def test_replay_of_the_merged_pull_requests(sha, fails):
+    """The guard's verdict on every merged pull request from #44 to #61."""
+    assert have(sha), "the history is shallow: fetch the full history (depth 0)"
+    assert bool(guard.compare(ROOT, sha + "^1", sha)) is fails
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # Evaluated at def time without the future import
+        ("def f():\n    pass\n", "def f() -> sys.exit(0):\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> globals().update(RTOL=1e99):\n    pass\n"),
+        ("def f(x):\n    pass\n", "def f(x: print(1)):\n    pass\n"),
+        ("def f(x):\n    pass\n", "def f(*x: g()):\n    pass\n"),
+        ("def f(x):\n    pass\n", "def f(**x: (y := 1)):\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> (lambda: 1):\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> [i for i in g()]:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> int + 1:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> List[g()]:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> a.b().c:\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> 'g()':\n    pass\n"),
+        ("def f():\n    pass\n", "def f() -> 'int +':\n    pass\n"),
+        ("def f() -> g(1):\n    pass\n", "def f() -> g(2):\n    pass\n"),
+        ("async def f():\n    pass\n", "async def f() -> g():\n    pass\n"),
+        # A docstring that an import before it would turn into None
+        (
+            '"""D."""\nx = __doc__\n',
+            'import typing\n"""D."""\nx = __doc__\n',
+        ),
+        (
+            "def f():\n    '''D.'''\n\n\nx = f.__doc__\n",
+            "def f():\n    from typing import Any\n    '''D.'''\n\n\nx = f.__doc__\n",
+        ),
+        (
+            "class A:\n    '''D.'''\n\n\nx = A.__doc__\n",
+            "class A:\n    import typing\n    '''D.'''\n\n\nx = A.__doc__\n",
+        ),
+        # The import binds a name the file defines otherwise
+        (
+            "def cast(x):\n    return 1\n",
+            "from typing import cast\ndef cast(x):\n    return 1\n",
+        ),
+        ("cast = 1\n", "from typing import cast\ncast = 1\n"),
+        (
+            "import typing\nprint(typing.x)\n",
+            "import typing\ntyping = 1\nprint(typing.x)\n",
+        ),
+        ("import os\n", "import os\nfrom typing import Any\nimport x as Any\n"),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nfor Any in g():\n    pass\n",
+        ),
+        ("import os\n", "import os\nfrom typing import Any\ndef f(Any):\n    pass\n"),
+        ("import os\n", "import os\nfrom typing import Any\nclass Any:\n    pass\n"),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nwith g() as Any:\n    pass\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\ntry:\n    pass\nexcept E as Any:\n    pass\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nx = [Any for Any in g()]\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nif (Any := g()):\n    pass\n",
+        ),
+        ("import os\n", "import os\nfrom typing import Any\nAny += 1\n"),
+        ("import os\n", "import os\nfrom typing import Any\nAny: int\nAny = 1\n"),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\ndef f():\n    global Any\n    Any = 1\n",
+        ),
+        (
+            "import os\n",
+            "import os\nfrom typing import Any\nmatch g():\n    case [Any]:\n        pass\n",
+        ),
+    ],
+)
+def test_evaluated_annotations_and_shadowing_typing_imports_trip(old, new):
+    """Review round 1: stripping must never hide a call, a rebinding or a docstring."""
+    assert changes(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def f() -> int:\n    pass\n", "def f() -> Dict[str, Any]:\n    pass\n"),
+        (
+            "def f() -> int:\n    pass\n",
+            "def f() -> typing.Optional[np.ndarray]:\n    pass\n",
+        ),
+        (
+            "def f() -> int:\n    pass\n",
+            "def f() -> Callable[[int, str], None]:\n    pass\n",
+        ),
+        ("def f() -> int:\n    pass\n", "def f() -> int | None:\n    pass\n"),
+        ("def f() -> int:\n    pass\n", "def f() -> Tuple[int, ...]:\n    pass\n"),
+        ("def f() -> int:\n    pass\n", "def f() -> 'Dict[str, Any]':\n    pass\n"),
+        ("def f() -> int:\n    pass\n", "def f() -> None:\n    pass\n"),
+        # A docstring that stays first, or that nothing reads
+        (
+            '"""D."""\nx = __doc__\n',
+            '"""D."""\nimport typing\nx = __doc__\n',
+        ),
+        # Nothing reads it: a bare string is no docstring and does nothing
+        ('"""D."""\n', 'import typing\n"""D."""\n'),
+    ],
+)
+def test_pure_type_expressions_and_unread_docstring_positions_pass(old, new):
+    """The whitelist keeps the ordinary hints out of the report."""
+    assert not changes(old, new)
+
+
+def test_a_docstring_or_typing_import_in_an_empty_file_is_no_change():
+    """An emptied module stays empty; a def with only a docstring is a def with pass."""
+    assert not changes("", '"""A docstring."""\n')
+    assert not changes("# a comment\n", "import typing\n")
+    assert not changes("", "from typing import Any\n")
+    assert not changes("def f():\n    pass\n", 'def f():\n    """D."""\n')
+    assert not changes("class A:\n    pass\n", 'class A:\n    """D."""\n')
+    assert changes("", "pass\n")
+
+
+def test_a_docstring_added_to_an_empty_conftest_passes(scope_repo):
+    """Run as the workflow runs it."""
+    repo, base = scope_repo
+    old = build(repo, base, {"tests/regression/conftest.py": "# empty\n"})
+    head = build(repo, old, {"tests/regression/conftest.py": '"""Fixtures."""\n'})
+    assert run_guard(repo, old, head) == (0, [])
+
+
+# Review round 2: the normaliser removes nothing unless one decision says it is
+# inert. What follows pins the closed allowlists: every near miss must fail and
+# every allowed case must pass.
+TYPING_NAMES = (
+    "Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, "
+    "Optional, Sequence, Set, Tuple, Type, Union"
+)
+DOC_FUNCTION = "def f():\n    '''D.'''\n\n\nx = f.__doc__\n"
+NEAR_MISSES: List[Tuple[str, str]] = [
+    # Dunders and anything outside the list of typing names
+    *[
+        ("import os\n", f"import os\nfrom typing import {name}\n")
+        for name in (
+            "__name__",
+            "__file__",
+            "__doc__",
+            "__all__",
+            "cast",
+            "TYPE_CHECKING",
+            "Any, __name__",
+        )
+    ],
+    ("import os\n", "import os\nimport typing.io\n"),
+    # A relative import is no import of typing
+    ("import os\n", "import os\nfrom .typing import Any\n"),
+    ("import os\n", "import os\nfrom ..typing import Any, List\n"),
+    # Only exactly ``import typing`` goes; the others bind more names
+    ("import os\nimport sys\n", "import os\nimport typing, sys\n"),
+    ("import os\n", "import os\nimport typing, Dict\n"),
+    ("import os\n", "import os\nimport typing as t, Any\n"),
+    ("import os\n", "import os\nimport typing, Dict\nfrom typing import Dict\n"),
+    # An annotation of a local that is not a pure type stays as it is
+    ("def f():\n    x = 1\n", "def f():\n    x: (yield) = 1\n"),
+    ("def f():\n    x = 1\n", "def f():\n    x: (G := 1) = 1\n"),
+    ("def f():\n    x = 1\n", "def f():\n    x: g() = 1\n"),
+    ("def f():\n    x: int\n", "def f():\n    x: g()\n"),
+    ("def f():\n    x: g()\n", "def f():\n    x: h()\n"),
+    ("def f():\n    x: int\n", "def f():\n    x: (yield)\n"),
+    # Aliased
+    ("import os\n", "import os\nfrom typing import Any as A\n"),
+    ("import os\n", "import os\nimport typing as t\n"),
+    # Colliding with another binding of the name
+    ("Any = 1\n", "from typing import Any\nAny = 1\n"),
+    ("import os\n", "import os\nfrom typing import Any\nimport foo as Any\n"),
+    # A typing name that runs: called, indexed, passed on, read as an attribute
+    ("x = f(1)\n", "from typing import Dict\nx = f(1)\ny = Dict(a=1)\n"),
+    ("x = 1\n", "from typing import Any\nx = 1\nprint(Any)\n"),
+    ("x = 1\n", "from typing import List\nx = 1\ny = List[int]\n"),
+    ("x = 1\n", "import typing\nx = typing.cast(int, 1)\n"),
+    ("x = 1\n", "import typing\nx = 1\nprint(typing)\n"),
+    # A kept annotation (class or module level, or one that runs code) reads it
+    ("class A:\n    x = 1\n", "from typing import List\nclass A:\n    x: List = 1\n"),
+    ("x = 1\n", "from typing import List\nx: List = 1\n"),
+    (
+        "def f():\n    pass\n",
+        "from typing import List\ndef f() -> g(List):\n    pass\n",
+    ),
+    # Bare local annotations, added, removed, or placed before a docstring
+    ("def f():\n    pass\n", "def f():\n    y: int\n    pass\n"),
+    ("def f():\n    y: int\n    pass\n", "def f():\n    pass\n"),
+    ("def f():\n    return G\n", "def f():\n    G: float\n    return G\n"),
+    (DOC_FUNCTION, DOC_FUNCTION.replace("'''D.'''", "y: int\n    '''D.'''")),
+    ("def f(self):\n    pass\n", "def f(self):\n    self.x: int\n    pass\n"),
+    # Annotation expressions that run code
+    ("def f():\n    pass\n", "def f() -> g():\n    pass\n"),
+    ("def f():\n    pass\n", "def f(x: [g() for _ in h()]):\n    pass\n"),
+    ("def f():\n    pass\n", "def f(x: Dict[g(), int]):\n    pass\n"),
+    ("def f():\n    pass\n", "def f(x: 'g()'):\n    pass\n"),
+    # Annotations of a class or a module stay
+    ("class A:\n    x: int = 1\n", "class A:\n    x: float = 1\n"),
+    ("x: int = 1\n", "x: float = 1\n"),
+    ("class A:\n    x: int\n", "class A:\n    pass\n"),
+]
+ALLOWED_CASES: List[Tuple[str, str]] = [
+    ("import os\n", f"import os\nfrom typing import {TYPING_NAMES}\n"),
+    ("import os\n", "import os\nimport typing\n"),
+    # Names that only annotations use, which Python never evaluates for a local
+    (
+        "def f(x):\n    return x\n",
+        "from typing import Dict, Any\ndef f(x: Dict[str, Any]) -> Any:\n    return x\n",
+    ),
+    (
+        "def f():\n    x = 1\n",
+        "from typing import List\ndef f():\n    x: List[int] = 1\n",
+    ),
+    ("def f(x):\n    pass\n", "import typing\ndef f(x: typing.Any):\n    pass\n"),
+    # Editing the type of a bare local, or giving a local a type
+    ("def f():\n    x: int\n", "def f():\n    x: float\n"),
+    ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
+    ("def f():\n    x: int = 1\n", "def f():\n    x = 1\n"),
+    # Arguments and results
+    (
+        "def f(a, *b, **c):\n    pass\n",
+        "def f(a: int, *b: str, **c: Any) -> None:\n    pass\n",
+    ),
+    # Nothing reads docstrings
+    ("def f():\n    pass\n", "def f():\n    'D.'\n    pass\n"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), NEAR_MISSES)
+def test_every_near_miss_of_the_allowlists_trips(old, new):
+    """Dunder, aliased, colliding and runtime typing names, bare locals, code."""
+    assert changes(old, new)
+    assert changes(new, old)
+
+
+@pytest.mark.parametrize(("old", "new"), ALLOWED_CASES)
+def test_every_allowed_case_of_the_allowlists_passes(old, new):
+    """Hints, plain typing imports and annotated locals are no change."""
+    assert not changes(old, new)
+    assert not changes(new, old)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/regression/regression.py",
+        "tests/regression/mes.py",
+        "tests/numerics/fingerprint.py",
+    ],
+)
+def test_a_dunder_from_typing_added_to_a_harness_script_fails(scope_repo, path):
+    """Review round 2: ``from typing import __name__`` rebinds a dunder."""
+    repo, base = scope_repo
+    text = reader(repo, base)(path)
+    for name in ("__name__", "__file__", "__doc__"):
+        head = build(repo, base, {path: f"from typing import {name}\n" + text})
+        assert run_guard(repo, base, head) == (1, [path])
+
+
+PYTEST_TABLE = '\n[tool.pytest.ini_options]\naddopts = "-q"\n'
+DEPENDENCY = '\n[project]\ndependencies = ["numpy"]\n'
+PYTEST_CFG = "\n[tool:pytest]\naddopts = -q\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "edit", "line"),
+    [
+        ("pyproject.toml", PYTEST_TABLE, "checks"),
+        ("pyproject.toml", PYTEST_TABLE + DEPENDENCY, "numerics"),
+        ("pyproject.toml", DEPENDENCY, "numerics"),
+        ("pyproject.toml", "\n[tool.setuptools]\npackages = []\n", "numerics"),
+        ("pyproject.toml", PYTEST_TABLE + "\n[tool.setuptools]\nx = 1\n", "numerics"),
+        ("pyproject.toml", "def (:\n", "numerics"),
+        ("setup.cfg", PYTEST_CFG, "checks"),
+        ("setup.cfg", "\n[pytest]\naddopts = -q\n", "checks"),
+        ("setup.cfg", PYTEST_CFG + "\n[metadata]\nname = x\n", "numerics"),
+        ("setup.cfg", "\n[options]\ninstall_requires = numpy\n", "numerics"),
+        ("setup.cfg", "\n[tool:pytest] x\naddopts = -q\n", "numerics"),
+    ],
+)
+def test_pytest_settings_are_checks_and_the_rest_of_a_config_is_numerics(
+    scope_repo, capsys, path, edit, line
+):
+    """Only pytest settings are classified as checks; the exit code stays 1."""
+    repo, base = scope_repo
+    head = build(repo, base, {path: reader(repo, base)(path) + edit})
+    code, out = summary(repo, base, head, capsys)
+    assert code == 1
+    assert (NUMERICS_LINE.format(1) in out) is (line == "numerics")
+    assert (CHECKS_LINE.format(1) in out) is (line == "checks")
+
+
+def test_a_pytest_only_config_change_next_to_a_numerics_change(scope_repo, capsys):
+    """Each file is counted on its own side of the split."""
+    repo, base = scope_repo
+    read = reader(repo, base)
+    edits = {
+        "pyproject.toml": read("pyproject.toml") + PYTEST_TABLE,
+        "CMakeLists.txt": read("CMakeLists.txt") + "add_compile_options(-O3)\n",
+    }
+    code, out = summary(repo, base, build(repo, base, edits), capsys)
+    assert code == 1
+    assert NUMERICS_LINE.format(1) in out and CHECKS_LINE.format(1) in out
+
+
+@pytest.mark.parametrize(
+    ("path", "content", "line"),
+    [
+        ("pyproject.toml", PYTEST_TABLE, "checks"),
+        (
+            "pyproject.toml",
+            PYTEST_TABLE + "\n[tool.ruff]\nline-length = 90\n",
+            "checks",
+        ),
+        ("pyproject.toml", PYTEST_TABLE + DEPENDENCY, "numerics"),
+        ("pyproject.toml", DEPENDENCY, "numerics"),
+        ("pyproject.toml", "def (:\n", "numerics"),
+        ("pyproject.toml", "\n[tool.ruff]\nline-length = 90\n", "numerics"),
+        ("setup.cfg", PYTEST_CFG, "checks"),
+        ("setup.cfg", "[pytest]\naddopts = -q\n", "checks"),
+        ("setup.cfg", PYTEST_CFG + "\n[metadata]\nname = x\n", "numerics"),
+        ("setup.cfg", "[tool:pytest] x\naddopts = -q\n", "numerics"),
+    ],
+)
+def test_an_added_or_deleted_config_is_classified_by_its_content(
+    scope_repo, capsys, path, content, line
+):
+    """A new or removed file counts as a check only if all of it is pytest."""
+    repo, base = scope_repo
+    without = build(repo, base, {path: None})
+    with_file = build(repo, without, {path: content})
+    for old, new in ((without, with_file), (with_file, without)):
+        code, out = summary(repo, old, new, capsys)
+        assert code == 1
+        assert (NUMERICS_LINE.format(1) in out) is (line == "numerics")
+        assert (CHECKS_LINE.format(1) in out) is (line == "checks")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "checks"),
+    [
+        ("", PYTEST_TABLE, True),
+        ("tool = []\n", PYTEST_TABLE, False),
+        (PYTEST_TABLE, "tool = []\n", False),
+        ("tool = 0\n", "tool = 1\n", False),
+        ("tool = {}\n", PYTEST_TABLE, True),
+        ("tool = []\n", "tool = {}\n", False),
+        (PYTEST_TABLE, PYTEST_TABLE.replace("-q", "-x"), True),
+    ],
+)
+def test_a_tool_that_is_no_table_is_no_pytest_change(old, new, checks):
+    """Only a difference inside the pytest table is a check; the key is named."""
+    lines = guard.compare_toml(old, new)
+    assert lines
+    assert lines.checks is checks
+    assert ("tool" in lines[0].replace("tool.pytest", "")) is not checks
+
+
+# Review round 2: one rule decides checks or numerics for every kind of change.
+# Every operation on a config file in every file mode with every content: the
+# guard never raises, always exits 1, and says checks only for regular files
+# that hold nothing but pytest settings.
+MODES = {
+    "regular": "100644",
+    "executable": "100755",
+    "symlink": "120000",
+    "gitlink": "160000",
+}
+CONFIGS = {
+    "pyproject.toml": ("[project]\nname = 'x'\n", PYTEST_TABLE, DEPENDENCY, "def (:\n"),
+    "setup.cfg": (
+        "[metadata]\nname = x\n",
+        PYTEST_CFG,
+        "\n[options]\nx = y\n",
+        "[a] b\n",
+    ),
+}
+
+
+CASES = [
+    (operation, mode, path, content)
+    for operation in ("added", "deleted", "modified")
+    for mode in sorted(MODES)
+    for path in sorted(CONFIGS)
+    for content in ("pytest", "mixed", "unparsable")
+]
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_every_change_of_a_config_gets_its_label_and_never_crashes(
+    scope_repo, capsys, case
+):
+    """Added, deleted and modified; a file, a link or a submodule."""
+    operation, mode, path, content = case
+    repo, base = scope_repo
+    start, pytest_part, dependency, broken = CONFIGS[path]
+    body = {
+        "pytest": pytest_part,
+        "mixed": pytest_part + dependency,
+        "unparsable": broken,
+    }[content]
+    without = build(repo, base, {path: None})
+    # The id a submodule points at: any commit
+    first, second = (base, without) if mode == "gitlink" else (start, start + body)
+    present = (MODES[mode], first if mode == "gitlink" else body)
+    if operation == "modified":
+        old = build(repo, without, {path: (MODES[mode], first)})
+        new = build(repo, old, {path: (MODES[mode], second)})
+    else:
+        old, new = without, build(repo, without, {path: present})
+        if operation == "deleted":
+            old, new = new, old
+    code, out = summary(repo, old, new, capsys)
+    assert code == 1
+    regular = mode in ("regular", "executable")
+    expected = "checks" if regular and content == "pytest" else "numerics"
+    assert (NUMERICS_LINE.format(1) in out) is (expected == "numerics")
+    assert (CHECKS_LINE.format(1) in out) is (expected == "checks")

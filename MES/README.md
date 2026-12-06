@@ -46,7 +46,8 @@ runs and are not rechecked by the continuous integration.
       the parallel electron velocity sheath condition. Converges.
       Solutions: `gaussianWSinAndParabola`, `noYDepInProf`.
   * [3-cauchyBC](boundaries/3-cauchyBC/conclusion.txt):
-      the Cauchy boundary condition. Only first order in every trial.
+      the Cauchy boundary condition. Fourth order (4.5 to 4.9) on the
+      Cauchy ghost alone.
       Solutions: `gaussianWSinAndParabola`, `noXDepInFunc`.
   * [4-jParSheath](boundaries/4-jParSheath/conclusion.txt):
       the parallel current sheath condition. Converges.
@@ -63,12 +64,13 @@ runs and are not rechecked by the continuous integration.
       the same multiplied by the Jacobian. Second order.
       Solution: `twoGaussians`.
   * [2a-divSource](divOfScalarTimesVector/2a-divSource/conclusion.txt):
-      the `divSource` term. Converges for two solutions and
-      diverges for `twoNormalGaussians`, cause unknown.
+      the `divSource` term. Second order for `twoGaussians`, first order for
+      `twoGaussiansSwapped` and `twoNormalGaussians`: the `(f/J) DDX(g)` term
+      next to the axis, an expected property (`tests/regression/known-orders.json`).
       Solutions: `twoGaussians`, `twoGaussiansSwapped`,
       `twoNormalGaussians`.
   * [2b-JTimesDivSource](divOfScalarTimesVector/2b-JTimesDivSource/conclusion.txt):
-      the same multiplied by the Jacobian. Same pattern as 2a.
+      the same multiplied by the Jacobian. Second order for every solution.
       Solutions: `twoGaussians`, `twoGaussiansSwapped`,
       `twoNormalGaussians`.
 
@@ -112,12 +114,14 @@ and [properZFailConvergence.ipynb](singleOperators/properZFailConvergence.ipynb)
       `DDX(f)` with a sixth order stencil at the two innermost points.
       Converges. Solutions: `gaussian`, `gaussianWSinAndParabola`.
   * [2-D2DX2Cylinder](singleOperators/2-D2DX2Cylinder/conclusion.txt):
-      `DDX(DDX(f))`. Converges, except `properZ`, which diverges for an
-      unknown reason. Solutions: `properZ`, `gaussian`,
+      `DDX(DDX(f))`. Second order for every solution at the resolutions CI
+      runs (the original runs saw `properZ` diverge). Solutions: `properZ`, `gaussian`,
       `gaussianWSinAndParabola`.
   * [3-DDXOverJCylinder](singleOperators/3-DDXOverJCylinder/conclusion.txt):
-      `(1/J)*DDX(f)`. First order at best, broken convergence for three
-      solutions, see the two notebooks above. Solutions: `gaussian`,
+      `(1/J)*DDX(f)`. First order for `gaussian` and
+      `gaussianWSinAndParabola` (1/J next to the axis, see the notebooks
+      above), second order for `properZModified` and `simpleX`. `properZ` has
+      a driver but no input, so CI does not run it. Solutions: `gaussian`,
       `gaussianWSinAndParabola`, `properZ`, `properZModified`, `simpleX`.
   * [4-DDZCylinder](singleOperators/4-DDZCylinder/conclusion.txt):
       own `DDZ`. Errors at machine precision.

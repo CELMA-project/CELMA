@@ -19,3 +19,9 @@ Conclusion:
 Unsure why divergence on twoNormalGaussians, could be hitting machine
 precession
 Other than that: Expected convergence :D
+
+Update 2026-12:
+===============
+- In CI, at the three resolutions of tests/regression/mes.py, all three solutions converge at order 2.0,
+  twoNormalGaussians included: multiplying by J removes the 1/J next to the
+  axis that makes 2a first order.
