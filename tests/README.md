@@ -75,7 +75,8 @@ runs.
     include). It exits 1 on a change and prints `Numerics changed in N file(s)`
     for the files that compute the numbers and `The checks of the numerics
     changed in M file(s)` for the files that check them (`.github/`, the
-    harness folders, pytest and tox settings, `conftest.py`).
+    harness folders, pytest and tox settings, `conftest.py`, and a
+    `pyproject.toml` or `setup.cfg` in which only the pytest settings differ).
   * `test_guard.py` proves the guard on the history: it fails on the commit that
     moved `[ddz]` to `[mesh:ddz]`, passes on a clang-format commit (and on the
     C++ of the first one) and fails on a synthetic boundary condition and
