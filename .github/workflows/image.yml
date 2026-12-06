@@ -1,5 +1,9 @@
 name: Image
 
+# One image for amd64 and arm64: each architecture is built on a machine of its
+# own (no emulation, which would take hours for BOUT++), and one tag points at
+# both.
+
 on:
   push:
     branches: [main]
@@ -8,15 +12,29 @@ on:
       - .github/workflows/image.yml
   workflow_dispatch:
 
+env:
+  IMAGE: ghcr.io/celma-project/celma-env
+
 jobs:
-  image:
-    runs-on: ubuntu-latest
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     permissions:
       contents: read
       packages: write
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to the GitHub registry
         uses: docker/login-action@v3
@@ -25,14 +43,58 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push by digest
         id: push
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile.bout5
-          push: true
-          tags: ghcr.io/celma-project/celma-env:bout-5.2.0
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Keep the digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the GitHub registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag both architectures as one image
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create -t "$IMAGE:bout-5.2.0" \
+            $(printf "$IMAGE@sha256:%s " *)
 
       - name: Show the digest to pin
-        run: echo "ghcr.io/celma-project/celma-env@${{ steps.push.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:bout-5.2.0" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
