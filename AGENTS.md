@@ -92,8 +92,9 @@ The check `numerics-guard` ([numerics-guard.yml](.github/workflows/numerics-guar
 the guarded content without it.
 It ignores formatting, comments and the order of adjacent includes, so a
 formatting commit passes. It also guards the regression harness, its Python
-compared as parsed code so a comment, a type annotation or a `typing` import
-edit passes, and the
+compared as parsed code so a comment, a plain type annotation or a plain
+`typing` import edit passes (a closed list, see `guard.py`: anything else in
+the harness Python counts), and the
 references (`tests/regression/`, `tests/numerics/`), grid and data files,
 every file a guarded C++ file includes, `.gitattributes`, `.gitmodules`, the
 workflows (`.github/`) and test runner settings, but not the lint configuration

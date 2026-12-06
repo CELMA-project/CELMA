@@ -51,10 +51,12 @@ runs.
     `mypy` sections (parsed; a file that does not parse is compared byte for
     byte), the Python under `tests/regression/` and `tests/numerics/` and every
     `conftest.py` as parsed code (comments, formatting, number spelling,
-    annotations of functions that only name types and of local variables,
-    plain `typing` imports that shadow nothing and, in a file that never
-    reads `__doc__` or `getdoc`, docstrings are ignored; annotations of a
-    module or a class, an aliased `typing` import and a `#!` line count; the
+    and nothing else but a closed list: annotations of functions that only
+    name types, the annotation of a local with a value, the type of a bare
+    local annotation, a plain `typing` import of a name from a fixed list that
+    only removed annotations use, and, in a file that never reads `__doc__` or
+    `getdoc`, docstrings and bare strings; annotations of a module or a class,
+    any other import, a dunder and a `#!` line count; the
     bytes are parsed as Python reads them, coding comment included; a file
     that does not parse is compared byte for byte),
     and byte for byte every other file there (references, `known-orders.json`),
