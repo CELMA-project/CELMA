@@ -1690,8 +1690,6 @@ def changes(old: str, new: str) -> bool:
             "    return g(x)\n",
         ),
         ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
-        ("def f():\n    x = 1\n", "def f():\n    x: int\n    x = 1\n"),
-        ("def f():\n    x: int\n", "def f():\n    pass\n"),
         ("import os\n", "import os\nimport typing\n"),
         ("import os\n", "import os\nfrom typing import Any, List\n"),
         ("import os\nimport sys\n", "import os\nimport typing, sys\n"),
@@ -2032,3 +2030,120 @@ def test_a_docstring_added_to_an_empty_conftest_passes(scope_repo):
     old = build(repo, base, {"tests/regression/conftest.py": "# empty\n"})
     head = build(repo, old, {"tests/regression/conftest.py": '"""Fixtures."""\n'})
     assert run_guard(repo, old, head) == (0, [])
+
+
+# Review round 2: the normaliser removes nothing unless one decision says it is
+# inert. What follows pins the closed allowlists: every near miss must fail and
+# every allowed case must pass.
+TYPING_NAMES = (
+    "Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, "
+    "Optional, Sequence, Set, Tuple, Type, Union"
+)
+DOC_FUNCTION = "def f():\n    '''D.'''\n\n\nx = f.__doc__\n"
+NEAR_MISSES: List[Tuple[str, str]] = [
+    # Dunders and anything outside the list of typing names
+    *[
+        ("import os\n", f"import os\nfrom typing import {name}\n")
+        for name in (
+            "__name__",
+            "__file__",
+            "__doc__",
+            "__all__",
+            "cast",
+            "TYPE_CHECKING",
+            "Any, __name__",
+        )
+    ],
+    ("import os\n", "import os\nimport typing.io\n"),
+    # Aliased
+    ("import os\n", "import os\nfrom typing import Any as A\n"),
+    ("import os\n", "import os\nimport typing as t\n"),
+    # Colliding with another binding of the name
+    ("Any = 1\n", "from typing import Any\nAny = 1\n"),
+    ("import os\n", "import os\nfrom typing import Any\nimport foo as Any\n"),
+    # A typing name that runs: called, indexed, passed on, read as an attribute
+    ("x = f(1)\n", "from typing import Dict\nx = f(1)\ny = Dict(a=1)\n"),
+    ("x = 1\n", "from typing import Any\nx = 1\nprint(Any)\n"),
+    ("x = 1\n", "from typing import List\nx = 1\ny = List[int]\n"),
+    ("x = 1\n", "import typing\nx = typing.cast(int, 1)\n"),
+    ("x = 1\n", "import typing\nx = 1\nprint(typing)\n"),
+    # A kept annotation (class or module level, or one that runs code) reads it
+    ("class A:\n    x = 1\n", "from typing import List\nclass A:\n    x: List = 1\n"),
+    ("x = 1\n", "from typing import List\nx: List = 1\n"),
+    (
+        "def f():\n    pass\n",
+        "from typing import List\ndef f() -> g(List):\n    pass\n",
+    ),
+    # Bare local annotations, added, removed, or placed before a docstring
+    ("def f():\n    pass\n", "def f():\n    y: int\n    pass\n"),
+    ("def f():\n    y: int\n    pass\n", "def f():\n    pass\n"),
+    ("def f():\n    return G\n", "def f():\n    G: float\n    return G\n"),
+    (DOC_FUNCTION, DOC_FUNCTION.replace("'''D.'''", "y: int\n    '''D.'''")),
+    ("def f(self):\n    pass\n", "def f(self):\n    self.x: int\n    pass\n"),
+    # Annotation expressions that run code
+    ("def f():\n    pass\n", "def f() -> g():\n    pass\n"),
+    ("def f():\n    pass\n", "def f(x: [g() for _ in h()]):\n    pass\n"),
+    ("def f():\n    pass\n", "def f(x: Dict[g(), int]):\n    pass\n"),
+    ("def f():\n    pass\n", "def f(x: 'g()'):\n    pass\n"),
+    # Annotations of a class or a module stay
+    ("class A:\n    x: int = 1\n", "class A:\n    x: float = 1\n"),
+    ("x: int = 1\n", "x: float = 1\n"),
+    ("class A:\n    x: int\n", "class A:\n    pass\n"),
+]
+ALLOWED_CASES: List[Tuple[str, str]] = [
+    ("import os\n", f"import os\nfrom typing import {TYPING_NAMES}\n"),
+    ("import os\n", "import os\nimport typing\n"),
+    # Names that only annotations use, which Python never evaluates for a local
+    (
+        "def f(x):\n    return x\n",
+        "from typing import Dict, Any\ndef f(x: Dict[str, Any]) -> Any:\n    return x\n",
+    ),
+    (
+        "def f():\n    x = 1\n",
+        "from typing import List\ndef f():\n    x: List[int] = 1\n",
+    ),
+    ("def f(x):\n    pass\n", "import typing\ndef f(x: typing.Any):\n    pass\n"),
+    # Editing the type of a bare local, or giving a local a type
+    ("def f():\n    x: int\n", "def f():\n    x: float\n"),
+    ("def f():\n    x: int\n", "def f():\n    x: g()\n"),
+    ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
+    ("def f():\n    x: int = 1\n", "def f():\n    x = 1\n"),
+    # Arguments and results
+    (
+        "def f(a, *b, **c):\n    pass\n",
+        "def f(a: int, *b: str, **c: Any) -> None:\n    pass\n",
+    ),
+    # Nothing reads docstrings
+    ("def f():\n    pass\n", "def f():\n    'D.'\n    pass\n"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), NEAR_MISSES)
+def test_every_near_miss_of_the_allowlists_trips(old, new):
+    """Dunder, aliased, colliding and runtime typing names, bare locals, code."""
+    assert changes(old, new)
+    assert changes(new, old)
+
+
+@pytest.mark.parametrize(("old", "new"), ALLOWED_CASES)
+def test_every_allowed_case_of_the_allowlists_passes(old, new):
+    """Hints, plain typing imports and annotated locals are no change."""
+    assert not changes(old, new)
+    assert not changes(new, old)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/regression/regression.py",
+        "tests/regression/mes.py",
+        "tests/numerics/fingerprint.py",
+    ],
+)
+def test_a_dunder_from_typing_added_to_a_harness_script_fails(scope_repo, path):
+    """Review round 2: ``from typing import __name__`` rebinds a dunder."""
+    repo, base = scope_repo
+    text = reader(repo, base)(path)
+    for name in ("__name__", "__file__", "__doc__"):
+        head = build(repo, base, {path: f"from typing import {name}\n" + text})
+        assert run_guard(repo, base, head) == (1, [path])
