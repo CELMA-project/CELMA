@@ -1750,8 +1750,13 @@ def test_docstrings_are_no_change_unless_something_reads_them():
         # Either side that reads docstrings keeps them on both
         assert changes(old, new + reader_code)
         assert changes(old + reader_code, new)
-    # A string that is not the first statement is code, not a docstring
-    assert changes("def f():\n    pass\n    'x'\n", "def f():\n    pass\n    'y'\n")
+    # A bare string anywhere does nothing unless something reads docstrings
+    stray = ("def f():\n    pass\n    'x'\n", "def f():\n    pass\n    'y'\n")
+    assert not changes(*stray)
+    assert changes(stray[0] + "x = __doc__\n", stray[1] + "x = __doc__\n")
+    assert not changes(
+        "x = 1\nif x:\n    pass\n", "x = 1\n'text'\nif x:\n    'more'\n    pass\n"
+    )
 
 
 def test_shebang_coding_comment_and_parse_failure_still_count():
@@ -2002,6 +2007,8 @@ def test_evaluated_annotations_and_shadowing_typing_imports_trip(old, new):
             '"""D."""\nx = __doc__\n',
             '"""D."""\nimport typing\nx = __doc__\n',
         ),
+        # Nothing reads it: a bare string is no docstring and does nothing
+        ('"""D."""\n', 'import typing\n"""D."""\n'),
     ],
 )
 def test_pure_type_expressions_and_unread_docstring_positions_pass(old, new):

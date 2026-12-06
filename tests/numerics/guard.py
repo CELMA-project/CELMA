@@ -872,13 +872,15 @@ class Normalise(ast.NodeTransformer):
                     if not droppable(stmt):
                         break
                     self.first.add(id(stmt))
-            elif is_docstring(scope.body[0]):
-                del scope.body[0]
         super().generic_visit(node)
         for field in filled:
             if not getattr(scope, field) and not isinstance(node, ast.Module):
                 setattr(scope, field, [ast.Pass()])
         return node
+
+    def visit_Expr(self, node: ast.Expr) -> Optional[ast.AST]:
+        """Drop a bare string, which does nothing if no code reads docstrings."""
+        return None if self.docstrings and is_docstring(node) else node
 
     def visit_function(self, node: Any) -> ast.AST:
         """Drop the pure annotations of a function and read its body as local."""
