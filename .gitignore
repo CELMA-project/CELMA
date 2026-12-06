@@ -90,3 +90,6 @@ nout*/
 # Vscode
 .devcontainer/
 .vscode*/
+
+# Output of tools/quickstart.sh
+quickstart-output/
