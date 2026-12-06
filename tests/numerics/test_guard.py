@@ -1692,7 +1692,6 @@ def changes(old: str, new: str) -> bool:
         ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
         ("import os\n", "import os\nimport typing\n"),
         ("import os\n", "import os\nfrom typing import Any, List\n"),
-        ("import os\nimport sys\n", "import os\nimport typing, sys\n"),
     ],
 )
 def test_annotations_and_typing_imports_are_no_change(old, new):
@@ -2055,6 +2054,21 @@ NEAR_MISSES: List[Tuple[str, str]] = [
         )
     ],
     ("import os\n", "import os\nimport typing.io\n"),
+    # A relative import is no import of typing
+    ("import os\n", "import os\nfrom .typing import Any\n"),
+    ("import os\n", "import os\nfrom ..typing import Any, List\n"),
+    # Only exactly ``import typing`` goes; the others bind more names
+    ("import os\nimport sys\n", "import os\nimport typing, sys\n"),
+    ("import os\n", "import os\nimport typing, Dict\n"),
+    ("import os\n", "import os\nimport typing as t, Any\n"),
+    ("import os\n", "import os\nimport typing, Dict\nfrom typing import Dict\n"),
+    # An annotation of a local that is not a pure type stays as it is
+    ("def f():\n    x = 1\n", "def f():\n    x: (yield) = 1\n"),
+    ("def f():\n    x = 1\n", "def f():\n    x: (G := 1) = 1\n"),
+    ("def f():\n    x = 1\n", "def f():\n    x: g() = 1\n"),
+    ("def f():\n    x: int\n", "def f():\n    x: g()\n"),
+    ("def f():\n    x: g()\n", "def f():\n    x: h()\n"),
+    ("def f():\n    x: int\n", "def f():\n    x: (yield)\n"),
     # Aliased
     ("import os\n", "import os\nfrom typing import Any as A\n"),
     ("import os\n", "import os\nimport typing as t\n"),
@@ -2105,7 +2119,6 @@ ALLOWED_CASES: List[Tuple[str, str]] = [
     ("def f(x):\n    pass\n", "import typing\ndef f(x: typing.Any):\n    pass\n"),
     # Editing the type of a bare local, or giving a local a type
     ("def f():\n    x: int\n", "def f():\n    x: float\n"),
-    ("def f():\n    x: int\n", "def f():\n    x: g()\n"),
     ("def f():\n    x = 1\n", "def f():\n    x: int = 1\n"),
     ("def f():\n    x: int = 1\n", "def f():\n    x = 1\n"),
     # Arguments and results

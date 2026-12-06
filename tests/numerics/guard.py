@@ -800,10 +800,26 @@ TYPING_NAMES = frozenset(
 
 
 def is_typing_import(node: ast.stmt) -> bool:
-    """Tell whether a statement imports from ``typing``, whatever it takes."""
+    """Tell whether a statement may be removed in whole or in part as an import.
+
+    Parameters
+    ----------
+    node : ast.stmt
+        A statement.
+
+    Returns
+    -------
+    bool
+        True for exactly ``import typing`` and for ``from typing import`` at
+        level 0; a relative import, an alias or a second name in an ``import``
+        make it any other import.
+    """
     if isinstance(node, ast.Import):
-        return any(x.name == "typing" for x in node.names)
-    return isinstance(node, ast.ImportFrom) and node.module == "typing"
+        alias = node.names[0]
+        return len(node.names) == 1 and alias.name == "typing" and not alias.asname
+    return (
+        isinstance(node, ast.ImportFrom) and node.module == "typing" and not node.level
+    )
 
 
 def mentioned_names(tree: ast.AST) -> Set[str]:
@@ -900,7 +916,7 @@ class Normalise(ast.NodeTransformer):
                 and node.name not in self.used
             )
         if isinstance(node, ast.AnnAssign):
-            return self.local and node.value is not None
+            return self.local and is_pure_type(node.annotation)
         return self.docstrings and isinstance(node, ast.Expr) and is_docstring(node)
 
     def generic_visit(self, node: ast.AST) -> ast.AST:
@@ -962,8 +978,11 @@ class Normalise(ast.NodeTransformer):
         """Turn an annotated assignment of a local into a plain one."""
         if self.used is not None or not self.local:
             return self.generic_visit(node)
-        # The annotation of a local is never evaluated
-        if node.value is not None and self.inert(node):
+        # The annotation of a local is never evaluated, but an expression in
+        # it can still make the name local or the function a generator
+        if not self.inert(node):
+            return self.generic_visit(node)
+        if node.value is not None:
             return self.generic_visit(
                 ast.Assign(targets=[node.target], value=node.value)
             )
