@@ -912,7 +912,12 @@ def build(repo: Path, parent: str, edits: Edits) -> str:
                 continue
             mode, content = edit if isinstance(edit, tuple) else ("100644", edit)
             data = content.encode() if isinstance(content, str) else content
-            blob = git_in(repo, "hash-object", "-w", "--stdin", data=data)
+            # A submodule is a commit id, not content
+            blob = (
+                str(content)
+                if mode == "160000"
+                else git_in(repo, "hash-object", "-w", "--stdin", data=data)
+            )
             git_in(
                 repo,
                 "update-index",
@@ -2259,3 +2264,65 @@ def test_a_tool_that_is_no_table_is_no_pytest_change(old, new, checks):
     assert lines
     assert lines.checks is checks
     assert ("tool" in lines[0].replace("tool.pytest", "")) is not checks
+
+
+# Review round 2: one rule decides checks or numerics for every kind of change.
+# Every operation on a config file in every file mode with every content: the
+# guard never raises, always exits 1, and says checks only for regular files
+# that hold nothing but pytest settings.
+MODES = {
+    "regular": "100644",
+    "executable": "100755",
+    "symlink": "120000",
+    "gitlink": "160000",
+}
+CONFIGS = {
+    "pyproject.toml": ("[project]\nname = 'x'\n", PYTEST_TABLE, DEPENDENCY, "def (:\n"),
+    "setup.cfg": (
+        "[metadata]\nname = x\n",
+        PYTEST_CFG,
+        "\n[options]\nx = y\n",
+        "[a] b\n",
+    ),
+}
+
+
+CASES = [
+    (operation, mode, path, content)
+    for operation in ("added", "deleted", "modified")
+    for mode in sorted(MODES)
+    for path in sorted(CONFIGS)
+    for content in ("pytest", "mixed", "unparsable")
+]
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_every_change_of_a_config_gets_its_label_and_never_crashes(
+    scope_repo, capsys, case
+):
+    """Added, deleted and modified; a file, a link or a submodule."""
+    operation, mode, path, content = case
+    repo, base = scope_repo
+    start, pytest_part, dependency, broken = CONFIGS[path]
+    body = {
+        "pytest": pytest_part,
+        "mixed": pytest_part + dependency,
+        "unparsable": broken,
+    }[content]
+    without = build(repo, base, {path: None})
+    # The id a submodule points at: any commit
+    first, second = (base, without) if mode == "gitlink" else (start, start + body)
+    present = (MODES[mode], first if mode == "gitlink" else body)
+    if operation == "modified":
+        old = build(repo, without, {path: (MODES[mode], first)})
+        new = build(repo, old, {path: (MODES[mode], second)})
+    else:
+        old, new = without, build(repo, without, {path: present})
+        if operation == "deleted":
+            old, new = new, old
+    code, out = summary(repo, old, new, capsys)
+    assert code == 1
+    regular = mode in ("regular", "executable")
+    expected = "checks" if regular and content == "pytest" else "numerics"
+    assert (NUMERICS_LINE.format(1) in out) is (expected == "numerics")
+    assert (CHECKS_LINE.format(1) in out) is (expected == "checks")

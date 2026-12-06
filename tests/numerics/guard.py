@@ -1466,32 +1466,46 @@ def kind_of(path: str) -> Optional[str]:
     return None
 
 
-def lone_file(line: str, kind: Optional[str], mode: str, old: str, new: str) -> Changes:
-    """Describe an added or deleted file, as a check if it is only pytest settings.
+def classify(
+    path: str,
+    kind: Optional[str],
+    sides: Tuple[Optional[Tuple[str, str]], Optional[Tuple[str, str]]],
+    read: Callable[[str], str],
+) -> bool:
+    """Decide whether a changed guarded file checks the numerics.
+
+    The only place that decides: numerics unless a rule below says checks.
 
     Parameters
     ----------
-    line : str
-        The description, ``"file added"`` or ``"file deleted"``.
+    path : str
+        Path in the repository.
     kind : str or None
         Kind of the path, see ``kind_of``.
-    mode : str
-        Git file mode of the file that exists.
-    old, new : str
-        Content of the file on each side, empty where it does not exist.
+    sides : tuple
+        The file before and after, as a git file mode and a blob id, or
+        ``None`` where it is absent.
+    read : callable
+        Reads a blob as text; called only for a regular ``pyproject.toml`` or
+        ``setup.cfg``.
 
     Returns
     -------
-    Changes
-        The description; a check if a regular ``pyproject.toml`` or
-        ``setup.cfg`` differs from an empty one only in the pytest settings.
+    bool
+        True for the files of ``CHECK_PATTERNS`` and for a ``pyproject.toml``
+        or ``setup.cfg`` of which every present side is a regular file and
+        every difference, against an empty file for an absent side, lies in
+        the pytest settings. A file that does not parse, a link and a
+        submodule are numerics.
     """
-    changes = Changes([line])
-    if mode in REGULAR and kind == "toml":
-        changes.checks = compare_toml(old, new).checks
-    elif mode in REGULAR and kind == "cfg":
-        changes.checks = compare_cfg(old, new).checks
-    return changes
+    if any(p.fullmatch(path) for p in CHECK_PATTERNS):
+        return True
+    present = [x for x in sides if x is not None]
+    if kind not in ("toml", "cfg") or any(mode not in REGULAR for mode, _ in present):
+        return False
+    compare_config = compare_toml if kind == "toml" else compare_cfg
+    before, after = (read(x[1]) if x else "" for x in sides)
+    return compare_config(before, after).checks
 
 
 def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
@@ -1545,11 +1559,11 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
         new_mode, new_blob = new_tree.get(path, ("", ""))
         changes = Changes()
         if path not in new_tree:
-            changes = lone_file("file deleted", kind, old_mode, read(old_blob), "")
+            changes = Changes(["file deleted"])
         elif path not in old_tree:
             # A new file in guarded scope is a change too: a new local header can
             # shadow an include, a new input or workflow changes what runs
-            changes = lone_file("file added", kind, new_mode, "", read(new_blob))
+            changes = Changes(["file added"])
         else:
             if old_mode != new_mode:
                 changes.append(f"file mode {old_mode} -> {new_mode}")
@@ -1567,16 +1581,14 @@ def compare(repo: Path, base: str, head: str) -> Dict[str, Changes]:
                 elif kind == "py":
                     changes += compare_python(old, new)
                 elif kind == "toml":
-                    found = compare_toml(old, new)
-                    changes += found
-                    changes.checks = found.checks and len(changes) == len(found)
+                    changes += compare_toml(old, new)
                 elif kind == "cfg":
-                    found = compare_cfg(old, new)
-                    changes += found
-                    changes.checks = found.checks and len(changes) == len(found)
+                    changes += compare_cfg(old, new)
                 else:
                     changes += compare_raw(old, new)
         if changes:
+            sides = (old_tree.get(path), new_tree.get(path))
+            changes.checks = classify(path, kind, sides, read)
             report[path] = changes
     return report
 
@@ -1599,27 +1611,6 @@ def printable(text: str) -> str:
         char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
         for char in escaped
     )
-
-
-def is_check(path: str, changes: Changes) -> bool:
-    """Tell whether a guarded path checks the numerics instead of computing them.
-
-    Parameters
-    ----------
-    path : str
-        Guarded path in the repository.
-    changes : Changes
-        What changed in it.
-
-    Returns
-    -------
-    bool
-        True for the workflows and other files of ``.github/``, the harness
-        folders, pytest and tox settings, any ``conftest.py``, and a
-        ``pyproject.toml`` or ``setup.cfg`` in which only pytest settings
-        differ.
-    """
-    return changes.checks or any(p.fullmatch(path) for p in CHECK_PATTERNS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1645,7 +1636,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(printable(path))
         for change in changes:
             print(f"  {printable(change)}")
-    checks = sum(is_check(path, changes) for path, changes in report.items())
+    checks = sum(changes.checks for changes in report.values())
     if report:
         print()
         if len(report) > checks:
