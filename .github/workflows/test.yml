@@ -59,7 +59,8 @@ jobs:
       # Information, not a check: prints the old and new value of every entry
       # a pull request changes in a committed reference (reference.json.gz is
       # compressed, so the diff does not show them). Exits 0 with or without
-      # changes.
+      # changes. A push compares with the commit before it; the first push of
+      # a branch and the monthly run have none and skip.
       - name: Before and after of the numerics references
         if: ${{ !cancelled() }}
         env:
