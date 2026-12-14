@@ -66,3 +66,46 @@ jobs:
             recorded-mes.json
             recorded-fingerprint.json
           if-no-files-found: ignore
+
+  quickstart:
+    # The commands of the README quickstart on both architectures, in an image
+    # built from docker/Dockerfile.bout5 on the machine itself
+    name: quickstart (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.bout5
+          load: true
+          tags: celma-env:quickstart
+          cache-from: type=gha,scope=quickstart-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=quickstart-${{ matrix.arch }}
+
+      - name: Quickstart
+        run: CELMA_IMAGE=celma-env:quickstart ./tools/quickstart.sh
+
+      - name: Keep the log of the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickstart-log-${{ matrix.arch }}
+          path: quickstart-output/BOUT.log.0
+          if-no-files-found: ignore

@@ -24,11 +24,43 @@ cylinder, with the code that verifies its operators.
 
 Agents: start at [AGENTS.md](AGENTS.md).
 
+* [Quickstart](#quickstart)
 * [Repository structure](#repository-structure)
 * [Build and test](#build-and-test)
 * [Contribute](#contribute)
 * [Issues](#issues)
 * [License](#license)
+
+## Quickstart
+
+A finished short run of the model in a few minutes, on an Intel or an Apple
+Silicon machine.
+You need [Docker](https://docs.docker.com/get-docker/) and `git`, nothing else:
+
+```bash
+git clone https://github.com/CELMA-project/CELMA.git
+cd CELMA
+./tools/quickstart.sh
+```
+
+The script pulls the `BOUT++` 5.2.0 image (a native build for both `amd64` and
+`arm64`, so nothing runs under emulation), builds the `celma` model with
+CMake, and runs ten output steps on a small mesh with the `CSDXNyScan` input.
+It takes a few minutes, most of it the pull and the build.
+
+The output is in `quickstart-output/`: `BOUT.dmp.0.nc` holds the fields and
+`BOUT.log.0` the log of the run.
+The numbers of this run are the same ones the
+[regression test](tests/README.md) checks.
+For a longer run, a different input or the other model, open a shell in the
+image and follow the [`BOUT++` user manual](https://bout-dev.readthedocs.io/en/latest/):
+
+```bash
+docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/celma-project/celma-env:bout-5.2.0
+```
+
+[test.yml](.github/workflows/test.yml) runs `tools/quickstart.sh` on `amd64`
+and `arm64` runners.
 
 ## Repository structure
 
@@ -51,9 +83,12 @@ Agents: start at [AGENTS.md](AGENTS.md).
 * [`tests/`](tests/README.md)
   * The filter test, the regression tests and the numerics guard the
       continuous integration runs.
+* [`tools/`](tools)
+  * `quickstart.sh`, the script of the [quickstart](#quickstart), and
+      `mypy_standalone.py`, the lint wrapper.
 * [`docker/`](docker/Dockerfile.bout5)
   * `Dockerfile.bout5` builds the `BOUT++` 5.2.0 environment the continuous
-      integration uses.
+      integration and the quickstart use.
       `Dockerfile` is the old Ubuntu 18.04 image from before the CMake build
       and is not used by any workflow.
 * [`.github/`](.github/workflows)
