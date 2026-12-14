@@ -46,6 +46,16 @@ TEXT_WIDTH = 40
 Leaves = dict[str, object]
 
 
+class _Missing:
+    """Marks an entry absent on one side, distinct from a JSON null."""
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING = _Missing()
+
+
 class ReferenceDiffError(Exception):
     """An error of this script, not a changed reference."""
 
@@ -210,7 +220,7 @@ def flatten(value: object, prefix: str = "") -> Leaves:
     -------
     Leaves
         ``a/b[2]`` style keys and their scalar values; an empty object or
-        list is kept as a leaf.
+        list is kept as a leaf, except at the top, where it has no entry.
     """
     leaves: Leaves = {}
     if isinstance(value, dict) and value:
@@ -219,7 +229,7 @@ def flatten(value: object, prefix: str = "") -> Leaves:
     elif isinstance(value, list) and value:
         for index, item in enumerate(value):
             leaves.update(flatten(item, f"{prefix}[{index}]"))
-    else:
+    elif prefix:
         leaves[prefix] = value
     return leaves
 
@@ -248,14 +258,14 @@ def show(value: object) -> str:
     Parameters
     ----------
     value : object
-        A scalar, or None for a missing entry.
+        A scalar, or MISSING for an absent entry.
 
     Returns
     -------
     str
         The cell text.
     """
-    if value is None:
+    if value is MISSING:
         return "-"
     if as_number(value) is not None:
         return repr(value)
@@ -271,9 +281,9 @@ def relative_change(old: object, new: object) -> tuple[float, str]:
     Parameters
     ----------
     old : object
-        The base value, None if the entry was added.
+        The base value, MISSING if the entry was added.
     new : object
-        The working-tree value, None if the entry was removed.
+        The working-tree value, MISSING if the entry was removed.
 
     Returns
     -------
@@ -281,9 +291,9 @@ def relative_change(old: object, new: object) -> tuple[float, str]:
         The absolute relative change, for sorting (infinite when it has no
         number), and its cell text.
     """
-    if old is None:
+    if old is MISSING:
         return math.inf, "added"
-    if new is None:
+    if new is MISSING:
         return math.inf, "removed"
     old_f, new_f = as_number(old), as_number(new)
     if old_f is not None and new_f is not None:
@@ -307,13 +317,16 @@ def compare(old: Leaves, new: Leaves) -> list[tuple[str, object, object]]:
     Returns
     -------
     list[tuple[str, object, object]]
-        Key, old value (None if added) and new value (None if removed), the
+        Key, old value (MISSING if added) and new value (MISSING if removed), the
         largest relative change first.
     """
     rows = [
-        (key, old.get(key), new.get(key))
+        (key, old.get(key, MISSING), new.get(key, MISSING))
         for key in sorted(old.keys() | new.keys())
-        if key not in old or key not in new or old[key] != new[key]
+        if key not in old
+        or key not in new
+        or isinstance(old[key], bool) is not isinstance(new[key], bool)
+        or old[key] != new[key]
     ]
     rows.sort(key=lambda row: -relative_change(row[1], row[2])[0])
     return rows
@@ -339,8 +352,8 @@ def section(path: str, old: Leaves, new: Leaves) -> list[str]:
     rows = compare(old, new)
     if not rows:
         return []
-    added = sum(1 for _, before, _ in rows if before is None)
-    removed = sum(1 for _, _, after in rows if after is None)
+    added = sum(1 for _, before, _ in rows if before is MISSING)
+    removed = sum(1 for _, _, after in rows if after is MISSING)
     changed = len(rows) - added - removed
     lines = [
         f"### `{path}`",

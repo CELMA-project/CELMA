@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import gzip
+import importlib.util
 import json
 import os
 import subprocess  # nosec
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -15,6 +17,18 @@ SCRIPT = Path(__file__).with_name("reference_diff.py")
 MES = "tests/regression/mes-reference.json"
 REFERENCE = "tests/regression/reference.json.gz"
 FINGERPRINT = "tests/regression/fingerprint-reference.json"
+
+
+def _load_module() -> ModuleType:
+    """Load reference_diff.py from its path, as the workflow runs it."""
+    spec = importlib.util.spec_from_file_location("reference_diff", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+reference_diff = _load_module()
 
 
 def git(repo: Path, *args: str) -> str:
@@ -197,3 +211,28 @@ def test_unreadable_reference(repo: Path) -> None:
     result = run(repo, "HEAD")
     assert result.returncode != 0
     assert "cannot read" in result.stderr
+
+
+def test_a_null_added_or_removed_counts_once() -> None:
+    """An entry that is a JSON null on one side is added or removed, not changed."""
+    old = reference_diff.flatten({"a": 1.0})
+    new = reference_diff.flatten({"a": 1.0, "b": None})
+    lines = "\n".join(reference_diff.section("x.json", old, new))
+    assert "0 changed, 1 added, 0 removed" in lines
+
+
+def test_a_bool_turned_number_is_a_change() -> None:
+    """True and 1 compare equal in Python but are different entries."""
+    rows = reference_diff.compare({"a": True}, {"a": 1})
+    assert rows == [("a", True, 1)]
+
+
+def test_an_int_turned_float_is_no_change() -> None:
+    """1 and 1.0 are the same number in a reference."""
+    assert reference_diff.compare({"a": 1}, {"a": 1.0}) == []
+
+
+def test_an_empty_top_level_reference_has_no_entries() -> None:
+    """An empty object or list at the top has no entry, not one named ''."""
+    assert reference_diff.flatten({}) == {}
+    assert reference_diff.flatten([]) == {}
