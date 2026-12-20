@@ -2,6 +2,34 @@
 
 [Root](../README.md)
 
+## Run a single analytic input
+
+After the [CMake build](../README.md#build-and-test), run these commands from
+the repository root in the CI image. The first runs all inputs, the second
+selects one z derivative and the third selects the boundary cases.
+
+```bash
+python3 -m unittest discover -s tests/unit -v
+python3 -m unittest discover -s tests/unit -v -k 4_DDZCylinder
+python3 -m unittest discover -s tests/unit -v -k boundaries
+```
+
+[test_mes.py](unit/test_mes.py) gives each `MES/` input its own test.
+Use `-k` with any part of the input directory path, replacing punctuation
+and slashes with underscores. Each test runs the compiled case once at the
+coarsest resolution in [mes.py](regression/mes.py). It compares the largest
+absolute error against the analytic solution with the stored error at that
+resolution, using the regression tolerances. Boundary cases include guard
+cells. The full suite also checks the input list against the reference.
+
+These tests cover the existing [MES cases](../MES/README.md), not every
+method in `OwnOperators` and `OwnBCs`. For example, the cases use
+`innerRhoCylinder` to prepare fields, but do not test it in isolation.
+For convergence and derivative mutation checks, run the full `mes.py` as CI
+does.
+
+## Continuous integration
+
 Tests the continuous integration runs after the
 [CMake build](../README.md#build-and-test), from
 [test.yml](../.github/workflows/test.yml).
