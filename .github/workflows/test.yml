@@ -54,7 +54,29 @@ jobs:
       - name: Fingerprint of the numerics, term by term
         run: |
           docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \
-            python3 tests/numerics/fingerprint.py
+            python3 tests/regression/fingerprint.py
+
+      # Information, not a check: prints the old and new value of every entry
+      # a pull request changes in a committed reference (reference.json.gz is
+      # compressed, so the diff does not show them). Exits 0 with or without
+      # changes, and when the comparison itself fails. A push compares with
+      # the commit before it; the first push of a branch and the monthly run
+      # have none and skip.
+      - name: Before and after of the numerics references
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit for this event; no comparison." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git fetch --no-tags --depth=1 origin "$BASE"; then
+            echo "Base commit $BASE cannot be fetched; no comparison." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 tests/regression/reference_diff.py "$BASE" \
+            || echo "The comparison itself failed (exit $?); see the log above." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the numbers of this run
         if: always()

@@ -81,8 +81,8 @@ and `arm64` runners.
   * Cases that verify the operators and boundary conditions with the method
       of manufactured solutions (MES).
 * [`tests/`](tests/README.md)
-  * The filter test, the regression tests and the numerics guard the
-      continuous integration runs.
+  * The filter test and the regression tests the continuous integration
+      runs.
 * [`tools/`](tools)
   * `quickstart.sh`, the script of the [quickstart](#quickstart), and
       `mypy_standalone.py`, the lint wrapper.
@@ -92,7 +92,7 @@ and `arm64` runners.
       `Dockerfile` is the old Ubuntu 18.04 image from before the CMake build
       and is not used by any workflow.
 * [`.github/`](.github/workflows)
-  * Workflows: `lint.yml`, `test.yml`, `numerics-guard.yml` and `image.yml`.
+  * Workflows: `lint.yml`, `test.yml` and `image.yml`.
 * [`.codeCleaner/`](.codeCleaner/README.md)
   * Old helper scripts for formatting, converting and cleaning the code.
 
@@ -124,7 +124,7 @@ build:
 (cd tests/radialLowPass && ./radialLowPass -d data)  # filter test
 python3 tests/regression/regression.py              # both models
 python3 tests/regression/mes.py                     # every MES case
-python3 tests/numerics/fingerprint.py               # numerics, term by term
+python3 tests/regression/fingerprint.py             # numerics, term by term
 ```
 
 The lint, as [lint.yml](.github/workflows/lint.yml) runs it:

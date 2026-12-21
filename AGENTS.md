@@ -14,10 +14,10 @@ cases that verify its operators.
 | `common/` | `BOUTExtensions/`: own operators, boundary conditions, filters, monitors, Laplace inversion, parameters | [README](common/README.md) |
 | `MES/` | Verification cases (method of manufactured solutions) | [README](MES/README.md) |
 | `derivations/` | Notebooks and scripts that derive stencils and boundary conditions | [README](derivations/README.md) |
-| `tests/` | Filter test, the regression tests and the numerics guard CI runs | [README](tests/README.md) |
+| `tests/` | Filter test and the regression tests CI runs | [README](tests/README.md) |
 | `tools/` | `quickstart.sh` (build and short run in the image), `mypy_standalone.py` | [README](README.md#quickstart) |
 | `docker/` | `Dockerfile.bout5`: the build image of CI. `Dockerfile` is old and unused | [Dockerfile.bout5](docker/Dockerfile.bout5) |
-| `.github/` | Workflows `lint.yml`, `test.yml`, `image.yml`, `numerics-guard.yml` | [workflows](.github/workflows) |
+| `.github/` | Workflows `lint.yml`, `test.yml`, `image.yml` | [workflows](.github/workflows) |
 | `.codeCleaner/` | Old helper scripts, not used by CI | [README](.codeCleaner/README.md) |
 
 Every model and case has its own `CMakeLists.txt`, listed in the root
@@ -39,8 +39,9 @@ cmake --build build
 (cd tests/radialLowPass && ./radialLowPass -d data)
 python3 tests/regression/regression.py
 python3 tests/regression/mes.py
-python3 tests/numerics/fingerprint.py
-python3 -m pytest tests/numerics/test_guard.py
+python3 tests/regression/fingerprint.py
+python3 tests/regression/reference_diff.py origin/main
+python3 -m pytest tests/regression/test_reference_diff.py
 pre-commit run --all-files
 ```
 
@@ -49,7 +50,7 @@ pre-commit run --all-files
   the `BOUT++` version and the compiler.
   CI records them in the image, so a mismatch on another machine is not
   necessarily a bug.
-  Both scripts write the numbers of the run to `recorded-*.json` in the
+  The scripts write the numbers of the run to `recorded-*.json` in the
   current directory.
 * `pre-commit` needs `cppcheck` from the system package manager.
 
@@ -84,25 +85,13 @@ change:
 * a rerecorded numerics reference
 
 Ask for it as its own question, with the numbers or the line before and after.
-Consent shows as the label `numerics-change-approved`, which a maintainer
-listed as an approver in `numerics-guard.yml` applies to the pull request; it
-approves the head and base at that moment, so a push, a retarget or a reopen
-needs it again.
-The check `numerics-guard` ([numerics-guard.yml](.github/workflows/numerics-guard.yml),
-[tests/README.md](tests/README.md)) fails any pull request that changes
-the guarded content without it.
-It ignores formatting, comments and the order of adjacent includes, so a
-formatting commit passes. It also guards the regression harness, its Python
-compared as parsed code so a comment, a plain type annotation or a plain
-`typing` import edit passes (a closed list, see `guard.py`: anything else in
-the harness Python counts), and the
-references (`tests/regression/`, `tests/numerics/`), grid and data files,
-every file a guarded C++ file includes, `.gitattributes`, `.gitmodules`, the
-workflows (`.github/`) and test runner settings, but not the lint configuration
-(`.pre-commit-config.yaml`, ruff and mypy settings), `lint.yml`, `dependabot.yml`
-or the unit tests of the guard (`test_*.py` in `tests/numerics/` and
-`tests/regression/`).
-Do not edit `tests/numerics/` or the guard workflow to get past it.
+Nothing in CI enforces this: a pull request that changes the code and
+rerecords a reference in the same commit passes the tests.
+The tests fail when a computed number moves off its committed reference, so
+a numerics change shows as a failing Test job or as a changed reference.
+The Test job summary has the before and after table of every reference
+(`tests/regression/reference_diff.py` against the base of the pull request);
+put that table in the question.
 
 Where the numerics live:
 
@@ -115,9 +104,8 @@ Where the numerics live:
   cases.
   `tests/regression/mes.py` reads every `BOUT.inp` under `MES/`.
   The z derivatives are FFT, as in the thesis (v1.0.0).
-* [tests/regression](tests/regression) and [tests/numerics](tests/numerics)
-  reference files: rerecord them only with consent, for a reason you can
-  state, in the CI image.
+* [tests/regression](tests/regression) reference files: rerecord them only
+  with consent, for a reason you can state, in the CI image.
 * `derivations/`: the results are hard-coded in the C++, so changing a
   notebook does not change the simulation.
 
