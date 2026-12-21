@@ -9,9 +9,9 @@ the repository root in the CI image. The first runs all inputs, the second
 selects one z derivative and the third selects the boundary cases.
 
 ```bash
-python3 -m unittest discover -s tests/unit -v
-python3 -m unittest discover -s tests/unit -v -k 4_DDZCylinder
-python3 -m unittest discover -s tests/unit -v -k boundaries
+python3 -m unittest discover -s tests/unit -t . -v
+python3 -m unittest discover -s tests/unit -t . -v -k 4_DDZCylinder
+python3 -m unittest discover -s tests/unit -t . -v -k boundaries
 ```
 
 [test_mes.py](unit/test_mes.py) gives each `MES/` input its own test.

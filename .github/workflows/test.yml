@@ -51,6 +51,11 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \
             python3 tests/regression/mes.py
 
+      - name: Each manufactured-solutions input on the coarsest grid
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \
+            python3 -m unittest discover -s tests/unit -t . -v
+
       - name: Fingerprint of the numerics, term by term
         run: |
           docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \

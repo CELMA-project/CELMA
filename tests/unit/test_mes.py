@@ -2,16 +2,11 @@
 
 import json
 import re
-import sys
 import unittest
 from pathlib import Path
 from typing import Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "regression"))
-try:
-    import mes
-finally:
-    sys.path.pop(0)
+from tests.regression import mes
 
 REFERENCE = json.loads(mes.REFERENCE.read_text())
 CASES = mes.cases()
