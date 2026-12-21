@@ -21,9 +21,9 @@ fail the comparison by a wide margin, and it runs the unchanged case twice and
 requires every compared value to be bit for bit the same.
 
 Run from the repository root, in the CI image, as
-``python3 tests/numerics/fingerprint.py``. The numbers of the run are written
+``python3 tests/regression/fingerprint.py``. The numbers of the run are written
 to ``recorded-fingerprint.json`` in the current directory; commit that file as
-``tests/numerics/fingerprint-reference.json`` to rerecord the reference (which
+``tests/regression/fingerprint-reference.json`` to rerecord the reference (which
 needs a maintainer's consent, see AGENTS.md).
 """
 
