@@ -15,6 +15,7 @@ cases that verify its operators.
 | `MES/` | Verification cases (method of manufactured solutions) | [README](MES/README.md) |
 | `derivations/` | Notebooks and scripts that derive stencils and boundary conditions | [README](derivations/README.md) |
 | `tests/` | Filter test and the regression tests CI runs | [README](tests/README.md) |
+| `tools/` | `quickstart.sh` (build and short run in the image), `mypy_standalone.py` | [README](README.md#quickstart) |
 | `docker/` | `Dockerfile.bout5`: the build image of CI. `Dockerfile` is old and unused | [Dockerfile.bout5](docker/Dockerfile.bout5) |
 | `.github/` | Workflows `lint.yml`, `test.yml`, `image.yml` | [workflows](.github/workflows) |
 | `.codeCleaner/` | Old helper scripts, not used by CI | [README](.codeCleaner/README.md) |
