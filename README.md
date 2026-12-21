@@ -27,6 +27,7 @@ Agents: start at [AGENTS.md](AGENTS.md).
 * [Quickstart](#quickstart)
 * [Repository structure](#repository-structure)
 * [Build and test](#build-and-test)
+* [Reproduce the scans](#reproduce-the-scans)
 * [Contribute](#contribute)
 * [Issues](#issues)
 * [License](#license)
@@ -132,6 +133,41 @@ The lint, as [lint.yml](.github/workflows/lint.yml) runs it:
 ```bash
 pre-commit run --all-files
 ```
+
+## Reproduce the scans
+
+The scan data is not stored in the repository, but can be produced with the
+`PBSScanMarconi-*.py` drivers, which submit the runs to a PBS queue
+
+| Scan | Driver | Input | Scanned |
+| --- | --- | --- | --- |
+| Magnetic field | [celma/PBSScanMarconi-CSDXMagFieldScanAr.py](celma/PBSScanMarconi-CSDXMagFieldScanAr.py) | [celma/CSDXMagFieldScanAr](celma/CSDXMagFieldScanAr) | `B0` = 0.1, 0.08, 0.06, 0.04 and 0.02 T, with `Lx` and `Ly` scaled to match |
+| Neutral density | [celma/PBSScanMarconi-CSDXNeutralScanAr.py](celma/PBSScanMarconi-CSDXNeutralScanAr.py) | [celma/CSDXNeutralScanAr](celma/CSDXNeutralScanAr) | Ionization degree 80, 60, 40, 20 and 1 % |
+| Resolution | [celma/PBSScanMarconi-CSDXNyScan.py](celma/PBSScanMarconi-CSDXNyScan.py) | [celma/CSDXNyScan](celma/CSDXNyScan) | `ny` |
+| Magnetic field, Boussinesq | [celmaWithBoussinesqApprox/PBSScanMarconi-BousCSDXMagFieldScanAr.py](celmaWithBoussinesqApprox/PBSScanMarconi-BousCSDXMagFieldScanAr.py) | [celmaWithBoussinesqApprox/BousCSDXMagFieldScanAr](celmaWithBoussinesqApprox/BousCSDXMagFieldScanAr) | As the magnetic field scan |
+| Neutral density, Boussinesq | [celmaWithBoussinesqApprox/PBSScanMarconi-BousCSDXNeutralScanAr.py](celmaWithBoussinesqApprox/PBSScanMarconi-BousCSDXNeutralScanAr.py) | [celmaWithBoussinesqApprox/BousCSDXNeutralScanAr](celmaWithBoussinesqApprox/BousCSDXNeutralScanAr) | As the neutral density scan |
+
+Each point of a scan runs as a chain of jobs, where each job restarts from the
+previous one:
+
+1. Initialize - a 2D run (`nz = 1`) that sets up the profiles
+2. Expand - the 2D state is copied to 3D (`nz = 256`)
+3. Linear phase - the perturbations grow
+4. Turbulent phase - the saturated turbulence, restarted 14 times
+   (`restartTurb=14`)
+
+[celma/testScan.py](celma/testScan.py) runs the same chain with two tiny time
+steps, which is handy to check the set-up before anything is submitted
+
+In the magnetic field and neutral density scans each job asks for 48
+processors on 2 nodes and 72 hours, so a point can take up to about 60 000
+core hours, and a full scan of five points up to about 300 000.
+This is the upper limit set by the walltime, I haven't checked how much the
+runs actually used
+
+> **NOTE**: The drivers use the old `bout_runners` and `CELMAPy` (see the note
+> at the top), and have not been run against the CMake build.
+> Until they are moved to `bout_runners` 2 they need the old makefile set-up
 
 ## Contribute
 
