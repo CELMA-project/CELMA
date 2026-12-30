@@ -5,7 +5,7 @@
 ## Run a single analytic input
 
 After the [CMake build](../README.md#build-and-test), run these commands from
-the repository root in the CI image. The first runs all inputs, the second
+the repository root in the CI image. The first runs all unit tests, the second
 selects one z derivative and the third selects the boundary cases.
 
 ```bash
@@ -22,11 +22,24 @@ absolute error against the analytic solution with the stored error at that
 resolution, using the regression tolerances. Boundary cases include guard
 cells. The full suite also checks the input list against the reference.
 
-These tests cover the existing [MES cases](../MES/README.md), not every
-method in `OwnOperators` and `OwnBCs`. For example, the cases use
-`innerRhoCylinder` to prepare fields, but do not test it in isolation.
 For convergence and derivative mutation checks, run the full `mes.py` as CI
 does.
+
+## Direct operator and boundary checks
+
+CI also discovers [test_operators.py](unit/test_operators.py). Run it alone:
+
+```bash
+python3 -m unittest tests.unit.test_operators -v
+```
+
+It runs [operatorTests](unit/operators.cxx) on a small grid with the cylinder
+geometry from the y-extrapolation case. No stored error is needed. The test
+checks the axis reflection, cubic extrapolation at the outer radius and both
+y ends, and parallel momentum at the sheath. It compares `DDY`, `Grad_perp`,
+`div_f_GradPerp_g`, `vortDAdv` and `kinEnAdvN` with analytic values at every
+interior point. The bracket checks use the centered difference of each sine
+mode, distinct from the FFT derivative used in the gradient.
 
 ## Continuous integration
 
